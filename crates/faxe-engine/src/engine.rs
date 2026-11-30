@@ -33,6 +33,10 @@ pub trait Credentials: Send + Sync + 'static {
             "Credential storage is read-only".into(),
         ))
     }
+    /// Called after a profile is deleted. Stores that cannot delete do nothing.
+    fn delete_password(&self, _profile: Uuid) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct OutgoingFax<'a> {
@@ -76,6 +80,8 @@ pub trait FaxBackend: Send + Sync + 'static {
 pub enum EngineEvent {
     JobChanged(Arc<Job>),
     ReceivedFaxChanged(Arc<crate::ReceivedFax>),
+    JobRemoved(Uuid),
+    ReceivedFaxRemoved(Uuid),
     ReceiverStatus(crate::ReceiverStatus),
     Error(String),
 }
@@ -153,6 +159,15 @@ impl Engine {
     }
     pub fn retry_export(&self, id: Uuid) -> Result<()> {
         self.0.handle().blocking(move |a| a.retry_export(id))
+    }
+    pub fn remove_reception(&self, id: Uuid) -> Result<()> {
+        self.0.handle().blocking(move |a| a.remove_reception(id))
+    }
+    pub fn remove_job(&self, id: Uuid) -> Result<()> {
+        self.0.handle().blocking(move |a| a.remove_job(id))
+    }
+    pub fn remove_profile(&self, id: Uuid) -> Result<()> {
+        self.0.handle().blocking(move |a| a.remove_profile(id))
     }
     pub fn clear_queue(&self) -> Result<usize> {
         self.0.handle().blocking(|a| a.clear_queue())

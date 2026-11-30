@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod client;
+pub use client::Client;
 mod document;
 mod options;
 pub use options::*;

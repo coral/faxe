@@ -20,7 +20,13 @@ pub(crate) struct ReceiveStats {
     pub overflow_samples: u64,
     pub duplicate_samples: u64,
     pub missing_samples: u64,
+    pub reanchors: u64,
 }
+
+/// Consecutive packets entirely outside the ring before the stream is taken
+/// to have jumped to a new timestamp base (160 ms at 20 ms packetisation).
+/// Ordinary reordering or one late burst never reaches this.
+const REANCHOR_AFTER: u8 = 8;
 
 pub(crate) struct Playout {
     samples: Vec<Option<i16>>,
@@ -30,6 +36,7 @@ pub(crate) struct Playout {
     delay: Duration,
     next_playout: Option<Instant>,
     started: bool,
+    outside: u8,
     pub stats: ReceiveStats,
 }
 
@@ -47,6 +54,7 @@ impl Playout {
             delay: Duration::from_millis(u64::from(delay_ms)),
             next_playout: None,
             started: false,
+            outside: 0,
             stats: ReceiveStats::default(),
         })
     }
@@ -68,8 +76,25 @@ impl Playout {
             self.next_playout = Some(now + self.delay);
             timestamp
         });
-        let offset = i64::from(timestamp.wrapping_sub(anchor) as i32);
+        let mut offset = i64::from(timestamp.wrapping_sub(anchor) as i32);
         let capacity = self.samples.len() as i64;
+        // Gateways may restart their RTP clock without changing SSRC (a
+        // re-INVITE, a transcoder swap). Every later packet would then fall
+        // outside the ring forever. After a run of such packets, join the new
+        // timestamp base to the buffered tail, as for a replaced source.
+        let outside =
+            offset + payload.len() as i64 <= self.cursor || offset >= self.cursor + capacity;
+        if !outside {
+            self.outside = 0;
+        } else {
+            self.outside += 1;
+            if self.outside >= REANCHOR_AFTER {
+                self.outside = 0;
+                self.stats.reanchors += 1;
+                self.restart_stream(timestamp);
+                offset = self.end.max(self.cursor);
+            }
+        }
         // The first packet can itself be out of order. Before playout starts,
         // allow preceding samples without moving the established deadline.
         if !self.started && offset < self.cursor && self.end - offset <= capacity {
@@ -253,8 +278,45 @@ mod tests {
                 overflow_samples: 160,
                 duplicate_samples: 160,
                 missing_samples: 80,
+                reanchors: 0,
             }
         );
+    }
+
+    #[test]
+    fn same_source_timestamp_jump_reanchors_after_consecutive_out_of_window_packets() {
+        for jump in [50_000_000_u32, 0u32.wrapping_sub(50_000_000)] {
+            let start = Instant::now();
+            let mut ring = Playout::new(40).unwrap();
+            ring.insert(1000, &packet(1), CODEC, start);
+            let mut now = start + Duration::from_millis(40);
+            assert_eq!(ring.receive(now), Some(frame(1)));
+            // A stray out-of-window packet between good ones changes nothing.
+            ring.insert(1000 + jump, &packet(9), CODEC, now);
+            ring.insert(1160, &packet(2), CODEC, now);
+            now += Duration::from_millis(20);
+            assert_eq!(ring.receive(now), Some(frame(2)));
+            assert_eq!(ring.stats.reanchors, 0);
+            // The sender's clock jumps: packets before the threshold are lost,
+            // the stream then resumes without discarding later audio.
+            let base = 1320u32.wrapping_add(jump);
+            for n in 0..u32::from(REANCHOR_AFTER) + 2 {
+                ring.insert(
+                    base.wrapping_add(n * 160),
+                    &packet(10 + n as u8),
+                    CODEC,
+                    now,
+                );
+            }
+            assert_eq!(ring.stats.reanchors, 1);
+            let first = 10 + REANCHOR_AFTER - 1;
+            for value in first..first + 3 {
+                now += Duration::from_millis(20);
+                assert_eq!(ring.receive(now), Some(frame(value)));
+            }
+            assert_eq!(ring.stats.missing_samples, 0);
+            assert_eq!(ring.stats.duplicate_samples, 0);
+        }
     }
 
     #[test]

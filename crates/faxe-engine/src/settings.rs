@@ -72,6 +72,8 @@ fn package_local_directory() -> Result<Option<PathBuf>> {
 pub struct Settings {
     pub document_options: DocumentOptions,
     pub default_profile: Option<Uuid>,
+    /// Open each received PDF in the default viewer as soon as it is delivered.
+    pub open_received_faxes: bool,
 }
 
 impl Settings {

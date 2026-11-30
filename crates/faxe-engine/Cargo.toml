@@ -5,12 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-crossbeam-channel = "0.5.15"
+crossbeam-channel = "0.5.17"
 faxe-native = { path = "../faxe-native" }
-pdfium-render = "0.9.4"
+pdfium-render = "0.9.6"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 tiff = "0.11.3"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 directories = "6.0.0"
 tempfile = "3.27.0"
 serde.workspace = true
@@ -20,22 +20,24 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 chrono.workspace = true
-fast_image_resize = { version = "6.1.0", features = ["image"] }
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+pdf-writer = "0.15.0"
+flate2 = "1.1.11"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = ["ApplicationModel", "Storage", "Storage_Search"] }
 
 [build-dependencies]
-ureq = { version = "3.4.1", default-features = false, features = ["rustls"] }
-sha2 = "0.11.0"
-flate2 = "1.1.10"
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+sha2 = "0.11.2"
+flate2 = "1.1.11"
 tar = "0.4.46"
 
 [dev-dependencies]
-axum = { version = "0.8", features = ["multipart"] }
-clap = { version = "4.5", features = ["derive", "env"] }
+axum = { version = "0.8.9", features = ["multipart"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 tokio = { workspace = true, features = ["fs", "io-util"] }
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5.3", features = ["util"] }
 udptl = "0.2.0"
 tracing-subscriber.workspace = true
 

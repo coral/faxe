@@ -8,7 +8,7 @@ build="$root/target/$CARGO_BUILD_TARGET/release"
 version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "faxe-desktop") | .version')
 mkdir -p "$root/dist"
 shopt -s nullglob
-pdfium_markers=("$build"/build/faxe-engine-*/out/pdfium-8044/.verified)
+pdfium_markers=("$build"/build/faxe-engine-*/out/pdfium-8125/.verified)
 if [[ ${#pdfium_markers[@]} != 1 ]]; then
   echo "Expected one PDFium artifact, found ${#pdfium_markers[@]}" >&2
   exit 1

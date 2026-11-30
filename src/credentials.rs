@@ -22,6 +22,17 @@ impl Credentials for Keychain {
             Err(error) => Err(Error::Credentials(error.to_string())),
         }
     }
+    fn delete_password(&self, profile: Uuid) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if windows_vault::packaged()? {
+            return windows_vault::delete(profile);
+        }
+        match entry(profile)?.delete_credential() {
+            // A profile saved without a password has nothing to delete.
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(Error::Credentials(error.to_string())),
+        }
+    }
 }
 
 pub fn save(profile: Uuid, password: &str) -> Result<()> {

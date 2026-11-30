@@ -1,9 +1,9 @@
 [
   {
     "name": "PJPROJECT",
-    "version": "2.17",
+    "version": "2.18",
     "license": "GPL-2.0-or-later",
-    "source": "https://docs.pjsip.org/en/2.17/overview/license_pjsip.html",
+    "source": "https://docs.pjsip.org/en/2.18/overview/license_pjsip.html",
     "notes": "Used under GPLv3 in FAXE. The upstream COPYING file reproduces GPLv2; source headers explicitly permit later versions. Copyright belongs to the upstream contributors.",
     "files": [
       {
@@ -12,10 +12,10 @@
       },
       {
         "path": "licenses/native/pjproject/sip_endpoint.c.notice",
-        "sha256": "f7a15cb05160bd006d4d21cf2b906f76f24f1a98fcd50493c36c3c13cf58ca4a"
+        "sha256": "12f36d0a7c573a5d96b442fee8c048458c0aee25b9193b4c7005984bd7424e61"
       }
     ],
-    "revision": "5a457451fa2712ba18e12b01738e8ff3af2b26fd"
+    "revision": "bd4a7189d83d94237b6f42f3b8274664dbe6ff94"
   },
   {
     "name": "SpanDSP C library",
@@ -36,9 +36,9 @@
   },
   {
     "name": "PDFium and bundled components",
-    "version": "chromium/8044",
+    "version": "chromium/8125",
     "license": "BSD-3-Clause and component licenses",
-    "source": "https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8044",
+    "source": "https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/8125",
     "notes": "Includes all license files shipped with the checksum-verified mac-arm64 artifact. The archive packaging license does not replace PDFium or its component licenses. Review additional platform artifacts when preparing releases.",
     "files": [
       {
@@ -54,6 +54,14 @@
         "sha256": "c110d3ea2ad77467ce0dcff7d3337e6c8be8049a5103f4b9bd5fd911a77972e5"
       },
       {
+        "path": "licenses/native/pdfium/dragonbox-Apache2-LLVM.txt",
+        "sha256": "9e45e856bedccee9f67254082ca11851d954de2fed7448c4bed19ad9aab99a91"
+      },
+      {
+        "path": "licenses/native/pdfium/dragonbox-Boost.txt",
+        "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+      },
+      {
         "path": "licenses/native/pdfium/fast_float.txt",
         "sha256": "e562f3f974ced7e69dd1db77b820b36bcf8f30377f1aa105723fba449c53c4e6"
       },
@@ -61,6 +69,14 @@
         "path": "licenses/native/pdfium/freetype.txt",
         "sha256": "f4b133e25df1f86ad3ffea453aa0e613f0474f34778dbbb3e437e7b2724937d8",
         "encoding": "latin-1"
+      },
+      {
+        "path": "licenses/native/pdfium/harfbuzz.txt",
+        "sha256": "ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64"
+      },
+      {
+        "path": "licenses/native/pdfium/highway.txt",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
       },
       {
         "path": "licenses/native/pdfium/icu.txt",

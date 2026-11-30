@@ -6,6 +6,5 @@ license.workspace = true
 links = "faxe_pj"
 
 [build-dependencies]
-bindgen = "0.73.1"
-cc = "1"
-serde_json.workspace = true
+bindgen = "0.73.2"
+cc = "1.12.0"

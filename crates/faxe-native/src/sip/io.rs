@@ -14,6 +14,7 @@ struct State {
     packets: RefCell<VecDeque<(Vec<u8>, SocketAddr)>>,
     bytes: RefCell<Vec<u8>>,
     error: Cell<Option<pj::pj_status_t>>,
+    datagram_failures: Cell<u32>,
     write: RefCell<Write>,
 }
 pub(crate) struct Io {
@@ -40,6 +41,7 @@ impl Io {
                     packets: RefCell::new(VecDeque::new()),
                     bytes: RefCell::new(Vec::new()),
                     error: Cell::new(None),
+                    datagram_failures: Cell::new(0),
                     write: RefCell::new(Write {
                         key: std::mem::zeroed(),
                         bytes: Vec::new(),
@@ -125,7 +127,7 @@ impl Io {
     }
     pub fn check(&self) -> Result<()> {
         if let Some(status) = self.state.error.get() {
-            return Err(Error::Sip(format!("Native socket closed: {status}")));
+            return Err(Error::Network(format!("Native socket closed: {status}")));
         }
         Ok(())
     }
@@ -214,9 +216,18 @@ unsafe extern "C" fn datagram(
     unsafe {
         let state = state(socket);
         if status != 0 {
+            // A datagram socket reports ICMP errors for earlier sends here
+            // (notably connection-reset on Windows). They do not affect later
+            // datagrams; only a socket that keeps failing is closed.
+            let failures = state.datagram_failures.get() + 1;
+            state.datagram_failures.set(failures);
+            if failures < 32 {
+                return 1;
+            }
             state.error.set(Some(status));
             return 0;
         }
+        state.datagram_failures.set(0);
         let mut host = [0 as std::ffi::c_char; 64];
         pj::pj_sockaddr_print(address, host.as_mut_ptr(), host.len() as _, 0);
         let ip = std::ffi::CStr::from_ptr(host.as_ptr())
@@ -261,8 +272,10 @@ struct DatagramOwner {
 #[derive(Clone)]
 pub(crate) struct DatagramSocket(Rc<DatagramOwner>);
 impl DatagramSocket {
-    pub fn new(socket: UdpSocket) -> Result<Self> {
-        let endpoint = ENDPOINT.with(|slot| slot.borrow().upgrade());
+    /// With an endpoint, PJPROJECT's I/O queue reads the socket and wakes the
+    /// SIP worker for media; without one the socket is polled directly.
+    pub fn new(socket: UdpSocket, endpoint: Option<&Rc<Endpoint>>) -> Result<Self> {
+        let endpoint = endpoint.cloned();
         let io = endpoint
             .as_ref()
             .map(|endpoint| Io::udp(endpoint.endpt, &socket))
@@ -275,9 +288,6 @@ impl DatagramSocket {
     }
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.0.socket.local_addr()
-    }
-    pub fn try_clone(&self) -> std::io::Result<Self> {
-        Ok(self.clone())
     }
     pub fn send_to(&self, bytes: &[u8], peer: SocketAddr) -> std::io::Result<usize> {
         self.0.socket.send_to(bytes, peer)

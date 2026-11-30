@@ -31,34 +31,33 @@ impl Sockets {
             .map(|mapping| mapping.borrow().next_deadline())
             .min()
     }
-    pub fn configure_nat(
-        &mut self,
-        automatic: bool,
-        server: Option<std::net::SocketAddr>,
-    ) -> Result<()> {
+    pub fn configure_nat(&mut self, automatic: bool, server: Option<std::net::SocketAddr>) {
         self.automatic_nat = automatic;
         if automatic && let Some(server) = server {
             self.audio_mapping = Some(Rc::new(RefCell::new(Mapping::new(server))));
             self.fax_mapping = Some(Rc::new(RefCell::new(Mapping::new(server))));
-            self.poll_mappings()?;
+            self.poll_mappings();
         }
-        Ok(())
     }
-    pub fn poll_mappings(&self) -> Result<()> {
+    /// Infallible by design: STUN is best effort and its failures are
+    /// confined to the mapping (which then simply stays undiscovered).
+    pub fn poll_mappings(&self) {
         for (socket, mapping) in [
             (&self.audio, &self.audio_mapping),
             (&self.fax, &self.fax_mapping),
         ] {
             if let Some(mapping) = mapping {
                 let mut mapping = mapping.borrow_mut();
-                mapping.tick(socket)?;
+                mapping.tick(socket);
                 let mut bytes = [0_u8; 2048];
                 for _ in 0..16 {
                     match socket.peek_from(&mut bytes) {
                         Ok((size, peer))
                             if peer == mapping.server && crate::nat::is_stun(&bytes[..size]) =>
                         {
-                            let (size, peer) = socket.recv_from(&mut bytes)?;
+                            let Ok((size, peer)) = socket.recv_from(&mut bytes) else {
+                                break;
+                            };
                             mapping.receive(peer, &bytes[..size]);
                         }
                         _ => break,
@@ -66,7 +65,6 @@ impl Sockets {
                 }
             }
         }
-        Ok(())
     }
     pub fn mapping_pending(&self) -> bool {
         [&self.audio_mapping, &self.fax_mapping]
@@ -86,7 +84,9 @@ impl Sockets {
         }
         local
     }
-    pub fn bind(ip: IpAddr) -> Result<Self> {
+    /// With an endpoint the sockets are read through its I/O queue (so a
+    /// blocked SIP worker wakes for media); without one they are polled.
+    pub fn bind(ip: IpAddr, endpoint: Option<&Rc<crate::sip::Endpoint>>) -> Result<Self> {
         for _ in 0..100 {
             let audio = UdpSocket::bind((ip, 0))?;
             let port = audio.local_addr()?.port();
@@ -102,17 +102,62 @@ impl Sockets {
                 socket.set_nonblocking(true)?;
             }
             return Ok(Self {
-                audio: DatagramSocket::new(audio)?,
-                _rtcp: DatagramSocket::new(rtcp)?,
-                fax: DatagramSocket::new(fax)?,
+                audio: DatagramSocket::new(audio, endpoint)?,
+                _rtcp: DatagramSocket::new(rtcp, endpoint)?,
+                fax: DatagramSocket::new(fax, endpoint)?,
                 automatic_nat: false,
                 audio_mapping: None,
                 fax_mapping: None,
             });
         }
-        Err(Error::Sip(
+        Err(Error::Network(
             "Could not allocate an RTP/RTCP port pair".into(),
         ))
+    }
+}
+
+/// How long media sends may fail back to back before the call is given up.
+const SEND_FAILURE_LIMIT: Duration = Duration::from_secs(10);
+
+/// UDP sends fail transiently (ENOBUFS, EHOSTUNREACH during a Wi-Fi roam,
+/// WouldBlock). Such a datagram is simply lost, exactly as if the network had
+/// dropped it; T.30 and UDPTL redundancy recover. Only a send path that stays
+/// broken is an error.
+#[derive(Default)]
+pub(crate) struct SendHealth {
+    failing_since: Option<Instant>,
+    pub dropped: u64,
+}
+impl SendHealth {
+    fn sent(&mut self) {
+        if self.failing_since.take().is_some() {
+            tracing::debug!(dropped = self.dropped, "Media send path recovered");
+        }
+    }
+    fn failed(&mut self, error: std::io::Error, now: Instant) -> Result<()> {
+        self.dropped += 1;
+        match self.failing_since {
+            None => {
+                tracing::warn!(%error, "Media datagram not sent; dropping it");
+                self.failing_since = Some(now);
+                Ok(())
+            }
+            Some(since) if now.duration_since(since) < SEND_FAILURE_LIMIT => Ok(()),
+            Some(_) => Err(Error::Network(format!(
+                "Media could not be sent for {} seconds: {error}",
+                SEND_FAILURE_LIMIT.as_secs()
+            ))),
+        }
+    }
+    /// Returns whether the datagram left; `Err` only once the path is dead.
+    fn record(&mut self, result: std::io::Result<usize>) -> Result<bool> {
+        match result {
+            Ok(_) => {
+                self.sent();
+                Ok(true)
+            }
+            Err(error) => self.failed(error, Instant::now()).map(|()| false),
+        }
     }
 }
 
@@ -136,6 +181,7 @@ pub(crate) struct AudioNetwork {
     unexpected_peer_packets: u64,
     unselected_source_packets: u64,
     playout: Playout,
+    send_health: SendHealth,
     reported: ReceiveStats,
     last_report: Instant,
     pub last_received: Instant,
@@ -157,8 +203,7 @@ impl AudioNetwork {
         mapping: Option<Rc<RefCell<Mapping>>>,
         playout_delay_ms: u16,
     ) -> Result<Self> {
-        let socket = socket.try_clone()?;
-
+        let socket = socket.clone();
         let random = *uuid::Uuid::new_v4().as_bytes();
         tracing::debug!(peer = %address, ?codec, playout_delay_ms, "RTP socket connected");
         Ok(Self {
@@ -181,6 +226,7 @@ impl AudioNetwork {
             unexpected_peer_packets: 0,
             unselected_source_packets: 0,
             playout: Playout::new(playout_delay_ms)?,
+            send_health: SendHealth::default(),
             reported: ReceiveStats::default(),
             last_report: Instant::now(),
             last_received: Instant::now(),
@@ -217,7 +263,9 @@ impl AudioNetwork {
         packet[4..8].copy_from_slice(&self.timestamp.to_be_bytes());
         packet[8..12].copy_from_slice(&self.ssrc.to_be_bytes());
         packet[12..].copy_from_slice(&self.codec.encode(samples));
-        self.socket.send_to(&packet, self.peer.address)?;
+        // The RTP clock advances whether or not this frame left the host.
+        let result = self.socket.send_to(&packet, self.peer.address);
+        self.send_health.record(result)?;
         tracing::trace!(
             direction = "TX",
             sequence = self.sequence,
@@ -251,6 +299,17 @@ impl AudioNetwork {
             let (size, source) = match self.socket.recv_from(&mut buffer) {
                 Ok(value) => value,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                // ICMP errors for earlier sends surface here on some hosts.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionRefused
+                            | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             };
             if let Some(mapping) = &self.mapping
@@ -365,6 +424,8 @@ impl AudioNetwork {
                 unexpected_payload_packets = self.unexpected_payload_packets,
                 unexpected_peer_packets = self.unexpected_peer_packets,
                 unselected_source_packets = self.unselected_source_packets,
+                reanchored = stats.reanchors,
+                unsent_packets = self.send_health.dropped,
                 "G.711 receive quality");
         }
         self.reported = stats;
@@ -424,6 +485,7 @@ pub(crate) struct PacketNetwork {
     history: VecDeque<Vec<u8>>,
     receiver: RedundancyReceiver,
     max_datagram: usize,
+    send_health: SendHealth,
     pub last_activity: Instant,
     pub transmitted_bytes: u64,
 }
@@ -436,8 +498,7 @@ impl PacketNetwork {
         symmetric: bool,
         mapping: Option<Rc<RefCell<Mapping>>>,
     ) -> Result<Self> {
-        let socket = socket.try_clone()?;
-
+        let socket = socket.clone();
         tracing::debug!(peer = %address, max_datagram, "UDPTL socket connected");
         Ok(Self {
             socket,
@@ -447,6 +508,7 @@ impl PacketNetwork {
             history: VecDeque::new(),
             receiver: RedundancyReceiver::default(),
             max_datagram,
+            send_health: SendHealth::default(),
             last_activity: Instant::now(),
             transmitted_bytes: 0,
         })
@@ -476,14 +538,19 @@ impl PacketNetwork {
                 }
             }
         };
+        let mut delivered = false;
         for _ in 0..packet.repetitions.clamp(1, 6) {
-            self.socket.send_to(&encoded, self.peer.address)?;
-            self.transmitted_bytes += encoded.len() as u64;
+            let result = self.socket.send_to(&encoded, self.peer.address);
+            if self.send_health.record(result)? {
+                self.transmitted_bytes += encoded.len() as u64;
+                delivered = true;
+            }
         }
         // T.38 is half duplex: transmitting a page can legitimately leave RX
         // silent for more than 30 seconds. Only T30_DATA extends the watchdog
-        // on TX; periodic indicators (including no-signal) are not progress.
-        if packet.payload.first().is_some_and(|byte| byte & 0x40 != 0) {
+        // on TX; periodic indicators (including no-signal) are not progress,
+        // and neither is a datagram that never left this host.
+        if delivered && packet.payload.first().is_some_and(|byte| byte & 0x40 != 0) {
             self.last_activity = Instant::now();
         }
         tracing::trace!(
@@ -508,6 +575,17 @@ impl PacketNetwork {
             let (size, source) = match self.socket.recv_from(&mut buffer) {
                 Ok(value) => value,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                // ICMP errors for earlier sends surface here on some hosts.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionRefused
+                            | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             };
             if let Some(mapping) = &self.mapping
@@ -555,7 +633,7 @@ mod tests {
         let local = UdpSocket::bind("127.0.0.1:0")?;
         local.set_nonblocking(true)?;
         let address = local.local_addr()?;
-        let socket = DatagramSocket::new(local)?;
+        let socket = DatagramSocket::new(local, None)?;
         let peer = UdpSocket::bind("127.0.0.1:0")?;
         let other = UdpSocket::bind("127.0.0.1:0")?;
         let mut network =
@@ -610,7 +688,7 @@ mod tests {
             let local = UdpSocket::bind("127.0.0.1:0")?;
             local.set_nonblocking(true)?;
             let address = local.local_addr()?;
-            let socket = DatagramSocket::new(local)?;
+            let socket = DatagramSocket::new(local, None)?;
             let peer = UdpSocket::bind("127.0.0.1:0")?;
             let other_peer = UdpSocket::bind("127.0.0.1:0")?;
             let mut network =
@@ -669,7 +747,7 @@ mod tests {
         let local = UdpSocket::bind("127.0.0.1:0")?;
         local.set_nonblocking(true)?;
         let address = local.local_addr()?;
-        let socket = DatagramSocket::new(local)?;
+        let socket = DatagramSocket::new(local, None)?;
         let old_peer = UdpSocket::bind("127.0.0.1:0")?;
         let new_peer = UdpSocket::bind("127.0.0.1:0")?;
         old_peer.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -740,7 +818,7 @@ mod tests {
 
     #[test]
     fn t38_watchdog_tracks_data_but_not_outgoing_idle_indicators() -> Result<()> {
-        let socket = DatagramSocket::new(UdpSocket::bind("127.0.0.1:0")?)?;
+        let socket = DatagramSocket::new(UdpSocket::bind("127.0.0.1:0")?, None)?;
         let peer = UdpSocket::bind("127.0.0.1:0")?;
         let mut network = PacketNetwork::new(&socket, peer.local_addr()?, 400, false, None)?;
         let stale = Instant::now() - Duration::from_secs(31);
@@ -765,11 +843,66 @@ mod tests {
     }
 
     #[test]
+    fn transient_send_failures_drop_datagrams_and_only_a_dead_path_fails() {
+        let error = || std::io::Error::from(ErrorKind::WouldBlock);
+        let start = Instant::now();
+        let mut health = SendHealth::default();
+        assert!(health.failed(error(), start).is_ok());
+        assert!(
+            health
+                .failed(
+                    error(),
+                    start + SEND_FAILURE_LIMIT - Duration::from_millis(1)
+                )
+                .is_ok()
+        );
+        // One success clears the streak, however long it had lasted.
+        assert!(health.record(Ok(1)).unwrap());
+        assert!(
+            health
+                .failed(error(), start + SEND_FAILURE_LIMIT * 2)
+                .is_ok()
+        );
+        assert!(matches!(
+            health.failed(error(), start + SEND_FAILURE_LIMIT * 3),
+            Err(Error::Network(_))
+        ));
+        assert_eq!(health.dropped, 4);
+    }
+
+    #[test]
+    fn unsendable_media_is_dropped_without_ending_the_call_or_feeding_the_watchdog() -> Result<()> {
+        let socket = DatagramSocket::new(UdpSocket::bind("127.0.0.1:0")?, None)?;
+        // An IPv4 socket cannot send to an IPv6 destination: every send fails.
+        let unreachable: SocketAddr = "[::1]:9".parse().unwrap();
+        let mut audio = AudioNetwork::new(&socket, unreachable, G711::Pcmu, false, None, 40)?;
+        let (sequence, timestamp) = (audio.sequence, audio.timestamp);
+        audio.send([0; FRAME_SAMPLES])?;
+        assert_eq!(audio.send_health.dropped, 1);
+        assert_eq!(audio.sequence, sequence.wrapping_add(1));
+        assert_eq!(
+            audio.timestamp,
+            timestamp.wrapping_add(FRAME_SAMPLES as u32)
+        );
+        let mut fax = PacketNetwork::new(&socket, unreachable, 400, false, None)?;
+        let stale = Instant::now() - Duration::from_secs(31);
+        fax.last_activity = stale;
+        fax.send(IfpPacket {
+            payload: vec![0xc8, 1, 0x80, 0, 0, 0xff],
+            repetitions: 2,
+        })?;
+        assert_eq!(fax.send_health.dropped, 2);
+        assert_eq!(fax.transmitted_bytes, 0);
+        assert_eq!(fax.last_activity, stale);
+        Ok(())
+    }
+
+    #[test]
     fn t38_duplicate_packets_do_not_reset_watchdog() -> Result<()> {
         let local = UdpSocket::bind("127.0.0.1:0")?;
         local.set_nonblocking(true)?;
         let address = local.local_addr()?;
-        let socket = DatagramSocket::new(local)?;
+        let socket = DatagramSocket::new(local, None)?;
         let wait_for_packet = || {
             let deadline = Instant::now() + Duration::from_secs(1);
             let mut buffer = [0; 2048];

@@ -13,8 +13,8 @@
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "@tailwindcss/cli": "4.3.3",
-    "tailwindcss": "4.3.3",
-    "wrangler": "4.130.0"
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "wrangler": "4.169.1"
   }
 }

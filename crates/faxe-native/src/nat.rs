@@ -10,8 +10,11 @@ pub(crate) struct Mapping {
     transaction: [u8; 12],
     pub address: Option<SocketAddr>,
     started: Instant,
-    sent: Instant,
+    /// `None` until the first request: there is no portable "long ago" instant
+    /// (subtracting from `Instant::now()` can underflow shortly after boot).
+    sent: Option<Instant>,
     attempts: u8,
+    send_failures: u32,
 }
 impl Mapping {
     pub fn new(server: SocketAddr) -> Self {
@@ -20,33 +23,40 @@ impl Mapping {
             transaction: uuid::Uuid::new_v4().as_bytes()[..12].try_into().unwrap(),
             address: None,
             started: Instant::now(),
-            sent: Instant::now() - Duration::from_secs(30),
+            sent: None,
             attempts: 0,
+            send_failures: 0,
         }
     }
     pub fn pending(&self) -> bool {
         self.address.is_none() && self.started.elapsed() < Duration::from_secs(3)
     }
-    pub fn next_deadline(&self) -> Instant {
-        let interval = if self.attempts < 3 && self.address.is_none() {
+    fn interval(&self) -> Duration {
+        if self.attempts < 3 && self.address.is_none() {
             Duration::from_millis(500 * (1 << self.attempts))
         } else {
             Duration::from_secs(15)
-        };
-        let next = self.sent + interval;
+        }
+    }
+    pub fn next_deadline(&self) -> Instant {
+        let next = self
+            .sent
+            .map_or_else(Instant::now, |sent| sent + self.interval());
         if self.pending() {
             next.min(self.started + Duration::from_secs(3))
         } else {
             next
         }
     }
-    pub fn tick(&mut self, socket: &crate::sip::io::DatagramSocket) -> Result<()> {
-        let interval = if self.attempts < 3 && self.address.is_none() {
-            Duration::from_millis(500 * (1 << self.attempts))
-        } else {
-            Duration::from_secs(15)
-        };
-        if self.sent.elapsed() >= interval {
+    /// Sends a binding request when one is due. A failed send (interface
+    /// down, no route, full buffer) is a lost request like any other: it is
+    /// logged and retried on the normal schedule, never an error for the
+    /// caller, so an idle slot cannot take the service down with it.
+    pub fn tick(&mut self, socket: &crate::sip::io::DatagramSocket) {
+        if self
+            .sent
+            .is_none_or(|sent| sent.elapsed() >= self.interval())
+        {
             if self.attempts >= 3 || self.address.is_some() {
                 self.transaction = uuid::Uuid::new_v4().as_bytes()[..12].try_into().unwrap();
             }
@@ -54,11 +64,18 @@ impl Mapping {
             request[..2].copy_from_slice(&[0, 1]);
             request[4..8].copy_from_slice(&COOKIE);
             request[8..20].copy_from_slice(&self.transaction);
-            socket.send_to(&request, self.server)?;
-            self.sent = Instant::now();
+            match socket.send_to(&request, self.server) {
+                Ok(_) => self.send_failures = 0,
+                Err(error) => {
+                    if self.send_failures == 0 {
+                        tracing::debug!(%error, server = %self.server, "STUN request not sent; will retry");
+                    }
+                    self.send_failures = self.send_failures.saturating_add(1);
+                }
+            }
+            self.sent = Some(Instant::now());
             self.attempts = self.attempts.saturating_add(1);
         }
-        Ok(())
     }
     pub fn receive(&mut self, source: SocketAddr, packet: &[u8]) -> bool {
         if source != self.server || !is_stun(packet) {
@@ -199,11 +216,24 @@ mod tests {
         assert!(!peer.accept("192.0.2.1:3000".parse().unwrap(), 4, 42));
     }
     #[test]
+    fn a_failed_stun_send_is_retried_on_schedule_instead_of_failing_the_slot() -> Result<()> {
+        let socket = crate::sip::io::DatagramSocket::new(UdpSocket::bind("127.0.0.1:0")?, None)?;
+        // An IPv4 socket cannot send to an IPv6 destination: the send itself fails.
+        let mut mapping = Mapping::new("[::1]:9".parse().unwrap());
+        assert!(mapping.next_deadline() <= Instant::now());
+        mapping.tick(&socket);
+        assert_eq!((mapping.attempts, mapping.send_failures), (1, 1));
+        assert!(mapping.next_deadline() > Instant::now());
+        mapping.tick(&socket); // Not due again yet.
+        assert_eq!(mapping.attempts, 1);
+        Ok(())
+    }
+    #[test]
     fn discovers_and_refreshes_mappings_on_the_actual_media_sockets() -> Result<()> {
         let server = UdpSocket::bind("127.0.0.1:0")?;
         server.set_read_timeout(Some(Duration::from_secs(1)))?;
-        let mut sockets = crate::network::Sockets::bind("127.0.0.1".parse().unwrap())?;
-        sockets.configure_nat(true, Some(server.local_addr()?))?;
+        let mut sockets = crate::network::Sockets::bind("127.0.0.1".parse().unwrap(), None)?;
+        sockets.configure_nat(true, Some(server.local_addr()?));
         let expected = [sockets.audio.local_addr()?, sockets.fax.local_addr()?];
         let mut peers = Vec::new();
         let mut bytes = [0_u8; 256];
@@ -222,7 +252,7 @@ mod tests {
         }
         let deadline = Instant::now() + Duration::from_secs(1);
         while sockets.mapping_pending() {
-            sockets.poll_mappings()?;
+            sockets.poll_mappings();
             assert!(Instant::now() < deadline, "STUN responses did not arrive");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -241,9 +271,10 @@ mod tests {
             .into_iter()
             .flatten()
         {
-            mapping.borrow_mut().sent = Instant::now() - Duration::from_secs(16);
+            mapping.borrow_mut().sent = Instant::now().checked_sub(Duration::from_secs(16));
+            assert!(mapping.borrow().sent.is_some());
         }
-        sockets.poll_mappings()?;
+        sockets.poll_mappings();
         for _ in 0..2 {
             let (_, peer) = server.recv_from(&mut bytes)?;
             assert!(peers.contains(&peer));

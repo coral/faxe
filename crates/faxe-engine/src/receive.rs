@@ -51,7 +51,7 @@ impl ReceiveSettings {
                 .ok_or_else(|| Error::NotFound(id.to_string()))?;
             profile.validate()?;
             if !profile.register {
-                return Err(Error::Invalid(
+                return Err(Error::Conflict(
                     "Enable SIP registration before enabling receiving".into(),
                 ));
             }
@@ -164,6 +164,7 @@ pub struct ReceivedFax {
     pub recovery: Option<ReceiveReport>,
     pub export: ExportStatus,
     /// Old records predate the opt-in preservation policy.
+    #[serde(default)]
     pub partial_page_preservation_available: bool,
 }
 

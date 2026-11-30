@@ -61,15 +61,15 @@
         },
         {
           "type": "file",
-          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8044/pdfium-linux-x64.tgz",
-          "sha256": "eb142f416aed3a72fc5a02dbd5884868a16cb99dc0cf53e6bdd64afbf67b05f4",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/pdfium-linux-x64.tgz",
+          "sha256": "e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659",
           "dest-filename": "pdfium.tgz",
           "only-arches": ["x86_64"]
         },
         {
           "type": "file",
-          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8044/pdfium-linux-arm64.tgz",
-          "sha256": "e98400ef5f005f27cfba5c14f72d464e25187298f04950de46646033cf24cef0",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/pdfium-linux-arm64.tgz",
+          "sha256": "8b8818f2ec57d1b213d952ca6d7f0ffeca9d0110487d0e20ad83ba918bc92efa",
           "dest-filename": "pdfium.tgz",
           "only-arches": ["aarch64"]
         }

@@ -1,4 +1,4 @@
-pdfium-render@0.9.4
+pdfium-render@0.9.6
 Declared license: MIT OR Apache-2.0
 Package authors (Cargo.toml): Alastair Carey <alastair@alastaircarey.com>
 

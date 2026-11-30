@@ -1,6 +1,4 @@
-use crate::{Documents, Error, ExportStatus, ReceivedFax, ReceptionOutcome, Result};
-use image::{DynamicImage, GrayImage};
-use pdfium_render::prelude::*;
+use crate::{Error, ExportStatus, ReceivedFax, ReceptionOutcome, Result};
 use std::{
     fs::{self, File},
     io::{Cursor, Read, Seek, Write},
@@ -11,9 +9,6 @@ use tiff::{
     tags::Tag,
 };
 
-fn pdf_error(error: PdfiumError) -> Error {
-    Error::Pdf(error.to_string())
-}
 fn resolution<R: Read + Seek>(decoder: &mut Decoder<R>, tag: Tag) -> Result<f32> {
     let value = match decoder.get_tag(tag)? {
         Value::Rational(numerator, denominator) if denominator != 0 => {
@@ -26,13 +21,13 @@ fn resolution<R: Read + Seek>(decoder: &mut Decoder<R>, tag: Tag) -> Result<f32>
         2 => value,
         3 => value * 2.54,
         _ => {
-            return Err(Error::Invalid(
+            return Err(Error::Damaged(
                 "TIFF has no physical resolution unit".into(),
             ));
         }
     };
     if !dpi.is_finite() || !(10.0..=2400.0).contains(&dpi) {
-        return Err(Error::Invalid("Invalid TIFF resolution".into()));
+        return Err(Error::Damaged("Invalid TIFF resolution".into()));
     }
     Ok(dpi)
 }
@@ -41,7 +36,7 @@ fn resolution<R: Read + Seek>(decoder: &mut Decoder<R>, tag: Tag) -> Result<f32>
 /// Keep the original spool intact; only reverse validated strip byte ranges.
 fn normalized_tiff(path: &Path) -> Result<(Vec<u8>, usize, Option<String>)> {
     if fs::metadata(path)?.len() > 128 * 1024 * 1024 {
-        return Err(Error::Invalid("Received TIFF exceeds 128 MiB".into()));
+        return Err(Error::Damaged("Received TIFF exceeds 128 MiB".into()));
     }
     let mut bytes = fs::read(path)?;
     let mut metadata = Decoder::new(Cursor::new(&bytes))?;
@@ -56,7 +51,7 @@ fn normalized_tiff(path: &Path) -> Result<(Vec<u8>, usize, Option<String>)> {
             let offsets = metadata.get_tag_u64_vec(Tag::StripOffsets)?;
             let lengths = metadata.get_tag_u64_vec(Tag::StripByteCounts)?;
             if offsets.len() != lengths.len() {
-                return Err(Error::Invalid("Invalid TIFF strip table".into()));
+                return Err(Error::Damaged("Invalid TIFF strip table".into()));
             }
             offsets
                 .into_iter()
@@ -64,9 +59,9 @@ fn normalized_tiff(path: &Path) -> Result<(Vec<u8>, usize, Option<String>)> {
                 .map(|(offset, length)| {
                     let end = offset
                         .checked_add(length)
-                        .ok_or_else(|| Error::Invalid("Invalid TIFF strip range".into()))?;
+                        .ok_or_else(|| Error::Damaged("Invalid TIFF strip range".into()))?;
                     if end > bytes.len() as u64 {
-                        return Err(Error::Invalid("Truncated TIFF strip".into()));
+                        return Err(Error::Damaged("Truncated TIFF strip".into()));
                     }
                     Ok((offset as usize, end as usize))
                 })
@@ -96,7 +91,7 @@ fn normalized_tiff(path: &Path) -> Result<(Vec<u8>, usize, Option<String>)> {
     let mut previous_end = 0;
     for (start, end) in ranges {
         if start < previous_end {
-            return Err(Error::Invalid("Overlapping TIFF strips".into()));
+            return Err(Error::Damaged("Overlapping TIFF strips".into()));
         }
         for byte in &mut bytes[start..end] {
             *byte = byte.reverse_bits();
@@ -106,95 +101,196 @@ fn normalized_tiff(path: &Path) -> Result<(Vec<u8>, usize, Option<String>)> {
     Ok((bytes, pages, damage))
 }
 
-/// Read pages independently. A corrupt tail must not throw away earlier images.
-fn render(documents: &Documents, spool: &Path, fax: &mut ReceivedFax) -> Result<bool> {
+/// One decoded page, still in the TIFF's packed layout.
+struct Page {
+    width: u32,
+    height: u32,
+    /// 1 for packed bilevel rows, 8 for one gray byte per pixel.
+    bits: u8,
+    samples: Vec<u8>,
+    width_points: f32,
+    height_points: f32,
+}
+
+fn read_page<R: Read + Seek>(decoder: &mut Decoder<R>) -> Result<Page> {
+    let (width, height) = decoder.dimensions()?;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 40_000_000 {
+        return Err(Error::Damaged("Received page exceeds image limits".into()));
+    }
+    let xdpi = resolution(decoder, Tag::XResolution)?;
+    let ydpi = resolution(decoder, Tag::YResolution)?;
+    // The TIFF decoder normalizes WhiteIsZero, so a set bit is white as in DeviceGray.
+    let (bits, stride) = match decoder.colortype()? {
+        tiff::ColorType::Gray(1) => (1, width.div_ceil(8) as usize),
+        tiff::ColorType::Gray(8) => (8, width as usize),
+        _ => return Err(Error::Damaged("Received TIFF is not monochrome".into())),
+    };
+    let DecodingResult::U8(samples) = decoder.read_image()? else {
+        return Err(Error::Damaged("Unsupported received TIFF pixels".into()));
+    };
+    if samples.len() != stride * height as usize {
+        return Err(Error::Damaged("Incomplete TIFF scanlines".into()));
+    }
+    Ok(Page {
+        width,
+        height,
+        bits,
+        samples,
+        width_points: width as f32 * 72.0 / xdpi,
+        height_points: height as f32 * 72.0 / ydpi,
+    })
+}
+
+/// Visit pages one at a time; a corrupt tail must not throw away earlier images.
+/// Returns the number of readable pages and why reading stopped early, if it did.
+fn each_page(
+    bytes: &[u8],
+    directories: usize,
+    mut visit: impl FnMut(Page) -> Result<()>,
+) -> Result<(usize, Option<String>)> {
+    let mut decoder = Decoder::new(Cursor::new(bytes))?;
+    let mut pages = 0;
+    while pages < directories {
+        match read_page(&mut decoder) {
+            Ok(page) => visit(page)?,
+            Err(error) => return Ok((pages, Some(error.to_string()))),
+        }
+        pages += 1;
+        if !decoder.more_images() {
+            break;
+        }
+        if pages >= MAX_PAGES {
+            return Ok((
+                pages,
+                Some(format!(
+                    "Reception exceeds the {MAX_PAGES}-page export limit"
+                )),
+            ));
+        }
+        if let Err(error) = decoder.next_image() {
+            return Ok((pages, Some(error.to_string())));
+        }
+    }
+    Ok((pages, None))
+}
+
+/// Writes pages as they are decoded, so memory stays bounded by one page.
+struct PdfBuilder {
+    pdf: pdf_writer::Pdf,
+    next: i32,
+    pages: Vec<pdf_writer::Ref>,
+    partial: bool,
+}
+
+impl PdfBuilder {
+    const CATALOG: pdf_writer::Ref = pdf_writer::Ref::new(1);
+    const TREE: pdf_writer::Ref = pdf_writer::Ref::new(2);
+    const FONT: pdf_writer::Ref = pdf_writer::Ref::new(3);
+    const INFO: pdf_writer::Ref = pdf_writer::Ref::new(4);
+
+    fn new(partial: bool) -> Self {
+        Self {
+            pdf: pdf_writer::Pdf::new(),
+            next: 5,
+            pages: Vec::new(),
+            partial,
+        }
+    }
+    fn reference(&mut self) -> pdf_writer::Ref {
+        self.next += 1;
+        pdf_writer::Ref::new(self.next - 1)
+    }
+    fn add(&mut self, page: &Page) -> Result<()> {
+        use pdf_writer::{Content, Filter, Finish, Name, Rect, Str};
+        let (page_id, image_id, content_id) =
+            (self.reference(), self.reference(), self.reference());
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&page.samples)?;
+        let compressed = encoder.finish()?;
+        let mut image = self.pdf.image_xobject(image_id, &compressed);
+        image.filter(Filter::FlateDecode);
+        image.width(page.width as i32);
+        image.height(page.height as i32);
+        image.color_space().device_gray();
+        image.bits_per_component(i32::from(page.bits));
+        image.finish();
+
+        let (width, height) = (page.width_points, page.height_points);
+        let mut content = Content::new();
+        content.save_state();
+        content.transform([width, 0.0, 0.0, height, 0.0, 0.0]);
+        content.x_object(Name(b"Im"));
+        content.restore_state();
+        if self.partial {
+            content.begin_text();
+            content.set_font(Name(b"F"), 11.0);
+            content.next_line(12.0, height + 10.0);
+            content.show(Str(b"INCOMPLETE FAX - recovered content"));
+            content.end_text();
+        }
+        self.pdf.stream(content_id, &content.finish());
+
+        let margin = if self.partial { 30.0 } else { 0.0 };
+        let mut object = self.pdf.page(page_id);
+        object.parent(Self::TREE);
+        object.media_box(Rect::new(0.0, 0.0, width.max(300.0), height + margin));
+        object.contents(content_id);
+        let mut resources = object.resources();
+        resources.x_objects().pair(Name(b"Im"), image_id);
+        if self.partial {
+            resources.fonts().pair(Name(b"F"), Self::FONT);
+        }
+        resources.finish();
+        object.finish();
+        self.pages.push(page_id);
+        Ok(())
+    }
+    /// The reception id makes each PDF unique, so recovery can tell exports apart.
+    fn finish(mut self, id: crate::Uuid) -> Vec<u8> {
+        use pdf_writer::{Name, TextStr};
+        self.pdf.catalog(Self::CATALOG).pages(Self::TREE);
+        self.pdf
+            .pages(Self::TREE)
+            .kids(self.pages.iter().copied())
+            .count(self.pages.len() as i32);
+        self.pdf
+            .type1_font(Self::FONT)
+            .base_font(Name(b"Helvetica"));
+        self.pdf
+            .document_info(Self::INFO)
+            .producer(TextStr("FAXE"))
+            .keywords(TextStr(&format!("FAXE reception {id}")));
+        self.pdf
+            .set_file_id((id.as_bytes().to_vec(), id.as_bytes().to_vec()));
+        self.pdf.finish()
+    }
+}
+
+const MAX_PAGES: usize = 250;
+
+fn render(spool: &Path, fax: &mut ReceivedFax) -> Result<bool> {
     let path = spool.join("fax.tiff");
     if !path.exists() || fs::metadata(&path)?.len() == 0 {
         fax.export = ExportStatus::NoContent;
         return Ok(false);
     }
-    let (bytes, readable_directories, mut damage) = normalized_tiff(&path)?;
-    let mut decoder = Decoder::new(Cursor::new(bytes))?;
-    let mut images = Vec::new();
-    let mut pixels_read = 0_u64;
-    while images.len() < readable_directories {
-        let page = (|| -> Result<_> {
-            let (width, height) = decoder.dimensions()?;
-            pixels_read += u64::from(width) * u64::from(height);
-            if width == 0
-                || height == 0
-                || u64::from(width) * u64::from(height) > 40_000_000
-                || pixels_read > 64_000_000
-            {
-                return Err(Error::Invalid("Received page exceeds image limits".into()));
-            }
-            let xdpi = resolution(&mut decoder, Tag::XResolution)?;
-            let ydpi = resolution(&mut decoder, Tag::YResolution)?;
-            let color = decoder.colortype()?;
-            let DecodingResult::U8(bytes) = decoder.read_image()? else {
-                return Err(Error::Invalid("Unsupported received TIFF pixels".into()));
-            };
-            // The TIFF decoder normalizes WhiteIsZero, but bilevel pixels remain packed.
-            let pixels = match color {
-                tiff::ColorType::Gray(1) => {
-                    let stride = width.div_ceil(8) as usize;
-                    if bytes.len() != stride * height as usize {
-                        return Err(Error::Invalid("Incomplete TIFF scanlines".into()));
-                    }
-                    (0..height as usize)
-                        .flat_map(|y| {
-                            let bytes = &bytes;
-                            (0..width as usize).map(move |x| {
-                                if bytes[y * stride + x / 8] & (0x80 >> (x % 8)) != 0 {
-                                    255
-                                } else {
-                                    0
-                                }
-                            })
-                        })
-                        .collect()
-                }
-                tiff::ColorType::Gray(8) => bytes,
-                _ => return Err(Error::Invalid("Received TIFF is not monochrome".into())),
-            };
-            let image = GrayImage::from_raw(width, height, pixels)
-                .ok_or_else(|| Error::Invalid("Invalid TIFF dimensions".into()))?;
-            Ok((
-                DynamicImage::ImageLuma8(image),
-                width as f32 * 72.0 / xdpi,
-                height as f32 * 72.0 / ydpi,
-            ))
-        })();
-        match page {
-            Ok(image) => images.push(image),
-            Err(error) => {
-                damage = Some(error.to_string());
-                break;
-            }
-        }
-        if !decoder.more_images() {
-            break;
-        }
-        if images.len() >= 250 {
-            damage = Some("Reception exceeds the 250-page export limit".into());
-            break;
-        }
-        if let Err(error) = decoder.next_image() {
-            damage = Some(error.to_string());
-            break;
-        }
-    }
-    if images.is_empty() {
-        return Err(Error::Invalid(
+    let (bytes, directories, mut damage) = normalized_tiff(&path)?;
+    // Whether the PDF is marked incomplete depends on every page, so check them
+    // all first. Decoding twice is cheap next to holding a long fax in memory.
+    let (readable, stopped) = each_page(&bytes, directories, |_| Ok(()))?;
+    damage = stopped.or(damage);
+    if readable == 0 {
+        return Err(Error::Damaged(
             damage.unwrap_or_else(|| "No readable image content".into()),
         ));
     }
-    fax.recovered_pages = images.len() as u32;
+    fax.recovered_pages = readable as u32;
     if let Some(report) = &fax.recovery {
         if let Some(reason) = report.incomplete_reason() {
             damage.get_or_insert(reason);
         }
-        if report.pages.len() != images.len() {
+        if report.pages.len() != readable {
             damage.get_or_insert_with(|| {
                 "Readable images differ from finalized TIFF inventory".into()
             });
@@ -217,44 +313,10 @@ fn render(documents: &Documents, spool: &Path, fax: &mut ReceivedFax) -> Result<
             },
         };
     }
-    let pdfium = documents.pdfium()?;
-    let mut document = pdfium.create_new_pdf().map_err(pdf_error)?;
-    let font = document.fonts_mut().helvetica();
-    let partial = !fax.outcome.is_complete();
-    for (image, width, height) in images {
-        let margin = if partial { 30.0 } else { 0.0 };
-        let mut page = document
-            .pages_mut()
-            .create_page_at_end(PdfPagePaperSize::new_custom(
-                PdfPoints::new(width.max(300.0)),
-                PdfPoints::new(height + margin),
-            ))
-            .map_err(pdf_error)?;
-        page.objects_mut()
-            .create_image_object(
-                PdfPoints::ZERO,
-                PdfPoints::ZERO,
-                &image,
-                Some(PdfPoints::new(width)),
-                Some(PdfPoints::new(height)),
-            )
-            .map_err(pdf_error)?;
-        if partial {
-            page.objects_mut()
-                .create_text_object(
-                    PdfPoints::new(12.0),
-                    PdfPoints::new(height + 10.0),
-                    "INCOMPLETE FAX - recovered content",
-                    font,
-                    PdfPoints::new(11.0),
-                )
-                .map_err(pdf_error)?;
-        }
-    }
+    let mut builder = PdfBuilder::new(!fax.outcome.is_complete());
+    each_page(&bytes, readable, |page| builder.add(&page))?;
     let mut output = tempfile::NamedTempFile::new_in(spool)?;
-    output.write_all(&document.save_to_bytes().map_err(pdf_error)?)?;
-    // An opaque per-reception marker makes recovery comparison unambiguous.
-    writeln!(output, "\n% FAXE reception {}", fax.id)?;
+    output.write_all(&builder.finish(fax.id))?;
     output.as_file().sync_all()?;
     let mut report = tempfile::NamedTempFile::new_in(spool)?;
     report.write_all(&serde_json::to_vec(&(fax.recovered_pages, &fax.outcome))?)?;
@@ -291,14 +353,58 @@ fn sync_directory(_path: &Path) -> Result<()> {
     Ok(())
 }
 
+type Publisher = fn(&Path, &Path) -> std::io::Result<()>;
+
+/// Ways to give the staged PDF its final name without ever replacing a file,
+/// most crash-safe first. Later ones cover filesystems (exFAT, SMB, many sync
+/// folders) that reject the earlier ones.
+const PUBLISHERS: [Publisher; 3] = [
+    |staging, destination| fs::hard_link(staging, destination),
+    |staging, destination| {
+        tempfile::TempPath::try_from_path(staging)?
+            .persist_noclobber(destination)
+            .map_err(|failure| {
+                // Dropping the handle would delete the staged PDF.
+                let _ = failure.path.keep();
+                failure.error
+            })
+    },
+    |staging, destination| {
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        let copied = File::open(staging)
+            .and_then(|mut input| std::io::copy(&mut input, &mut output))
+            .and_then(|_| output.sync_all());
+        if copied.is_err() {
+            drop(output);
+            let _ = fs::remove_file(destination);
+        }
+        copied
+    },
+];
+
+/// Returns false when the destination name is already taken.
+fn publish(staging: &Path, destination: &Path, publishers: &[Publisher]) -> Result<bool> {
+    let mut last = None;
+    for publisher in publishers {
+        match publisher(staging, destination) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.expect("at least one publisher").into())
+}
+
 pub(crate) fn export(
-    documents: &Documents,
     spool: &Path,
     fax: &mut ReceivedFax,
     mut journal: impl FnMut(&ReceivedFax) -> Result<()>,
 ) -> Result<()> {
     if fax.outcome.is_active() {
-        return Err(Error::Invalid(
+        return Err(Error::Conflict(
             "Wait for reception to finish before exporting".into(),
         ));
     }
@@ -332,7 +438,7 @@ pub(crate) fn export(
         let _ = fs::remove_file(staging);
         return Ok(());
     }
-    if !internal_pdf.is_file() && !render(documents, spool, fax)? {
+    if !internal_pdf.is_file() && !render(spool, fax)? {
         journal(fax)?;
         return Ok(());
     }
@@ -355,7 +461,7 @@ pub(crate) fn export(
         temp.persist_noclobber(&staging).map_err(|e| e.error)?;
         sync_directory(&folder)?;
     } else if !same_file_content(&internal_pdf, &staging)? {
-        return Err(Error::Invalid(
+        return Err(Error::Conflict(
             "Export staging file changed; internal spool retained".into(),
         ));
     }
@@ -373,16 +479,12 @@ pub(crate) fn export(
             error: None,
         };
         journal(fax)?;
-        match fs::hard_link(&staging, &destination) {
-            Ok(()) => {
-                sync_directory(&folder)?;
-                fax.export = ExportStatus::Published { path: destination };
-                journal(fax)?;
-                let _ = fs::remove_file(&staging);
-                return Ok(());
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+        if publish(&staging, &destination, &PUBLISHERS)? {
+            sync_directory(&folder)?;
+            fax.export = ExportStatus::Published { path: destination };
+            journal(fax)?;
+            let _ = fs::remove_file(&staging);
+            return Ok(());
         }
     }
     Err(Error::Invalid(
@@ -393,6 +495,12 @@ pub(crate) fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Documents;
+    use image::GrayImage;
+    use pdfium_render::prelude::PdfiumError;
+    fn pdf_error(error: PdfiumError) -> Error {
+        Error::Pdf(error.to_string())
+    }
     use crate::{Cancellation, DocumentInput, DocumentOptions, ReceiveSettings, Uuid};
     fn record(folder: &Path) -> ReceivedFax {
         ReceivedFax {
@@ -646,7 +754,7 @@ mod tests {
                         ReceptionOutcome::Interrupted
                     };
                     fax.recovery = Some(report.clone());
-                    export(&documents, &spool, &mut fax, |_| Ok(()))?;
+                    export(&spool, &mut fax, |_| Ok(()))?;
                     assert_eq!(fax.confirmed_pages, confirmed);
                     assert_eq!(fax.recovered_pages as usize, images);
                     if images == 0 {
@@ -713,7 +821,7 @@ mod tests {
         fs::write(&occupied, b"existing file")?;
         let mut fax = record(&folder);
         let mut before_publish = None;
-        export(&documents, &spool, &mut fax, |fax| {
+        export(&spool, &mut fax, |fax| {
             if matches!(fax.export, ExportStatus::Publishing { .. }) {
                 before_publish = Some(fax.clone());
             }
@@ -742,17 +850,105 @@ mod tests {
         assert!((page.height().value - (2292.0 * 72.0 / 196.0 + 30.0)).abs() < 2.0);
         // Simulate process death after publication but before updating the database.
         let mut interrupted = before_publish.unwrap();
-        export(&documents, &spool, &mut interrupted, |_| Ok(()))?;
+        export(&spool, &mut interrupted, |_| Ok(()))?;
         assert_eq!(interrupted.export, fax.export);
         assert_eq!(fs::read_dir(&folder)?.count(), 2);
         Ok(())
     }
     #[test]
-    fn zero_content_has_no_pdf_and_unavailable_folder_keeps_internal_output() -> Result<()> {
+    fn every_publisher_delivers_once_and_never_overwrites() -> Result<()> {
+        for (index, publisher) in PUBLISHERS.iter().enumerate() {
+            let root = tempfile::tempdir()?;
+            let (staging, destination) = (root.path().join(".staged"), root.path().join("out.pdf"));
+            fs::write(&staging, b"fax")?;
+            assert!(
+                publish(&staging, &destination, &[*publisher])?,
+                "publisher {index}"
+            );
+            assert_eq!(fs::read(&destination)?, b"fax");
+            // A hard link shares its content with staging, so replace the file.
+            let _ = fs::remove_file(&staging);
+            fs::write(&staging, b"second")?;
+            assert!(
+                !publish(&staging, &destination, &[*publisher])?,
+                "publisher {index}"
+            );
+            assert_eq!(
+                fs::read(&destination)?,
+                b"fax",
+                "publisher {index} overwrote"
+            );
+            assert_eq!(
+                fs::read(&staging)?,
+                b"second",
+                "publisher {index} lost staging"
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn publishing_falls_back_when_hard_links_are_unsupported() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (staging, destination) = (root.path().join(".staged"), root.path().join("out.pdf"));
+        fs::write(&staging, b"fax")?;
+        let unsupported: Publisher = |_, _| Err(std::io::ErrorKind::Unsupported.into());
+        assert!(publish(
+            &staging,
+            &destination,
+            &[unsupported, unsupported, PUBLISHERS[2]]
+        )?);
+        assert_eq!(fs::read(&destination)?, b"fax");
+        assert!(publish(&staging, &root.path().join("b.pdf"), &[unsupported]).is_err());
+        Ok(())
+    }
+    /// A cumulative pixel budget used to cut exports off after about 16 pages.
+    #[test]
+    fn long_receptions_export_every_page() -> Result<()> {
+        const PAGES: usize = 40;
         let root = tempfile::tempdir()?;
         let documents = Documents::new(root.path().join("documents"))?;
+        let source = root.path().join("source.png");
+        GrayImage::from_fn(1728, 2292, |x, y| {
+            image::Luma([if (x + y) % 97 < 3 { 0 } else { 255 }])
+        })
+        .save(&source)?;
+        let prepared = documents.prepare(
+            DocumentInput {
+                paths: vec![source; PAGES],
+                options: DocumentOptions::default(),
+            },
+            &Cancellation::default(),
+            |_| {},
+        )?;
+        let spool = root.path().join("reception");
+        fs::create_dir(&spool)?;
+        fs::copy(documents.fax_path(prepared.id), spool.join("fax.tiff"))?;
+        let folder = root.path().join("published");
+        fs::create_dir(&folder)?;
+        let mut fax = record(&folder);
+        fax.confirmed_pages = PAGES as u32;
+        fax.outcome = ReceptionOutcome::Received;
+        fax.result = Some(crate::ReceptionResult::Succeeded);
+        export(&spool, &mut fax, |_| Ok(()))?;
+        assert_eq!(fax.recovered_pages as usize, PAGES);
+        assert_eq!(fax.outcome, ReceptionOutcome::Received);
+        let ExportStatus::Published { path } = &fax.export else {
+            panic!("PDF not published")
+        };
+        let pdf = documents
+            .pdfium()?
+            .load_pdf_from_file(path, None)
+            .map_err(pdf_error)?;
+        assert_eq!(pdf.pages().len() as usize, PAGES);
+        // Bilevel pages are stored packed and compressed, not as 8-bit bitmaps.
+        assert!(fs::metadata(path)?.len() < 2 * 1024 * 1024);
+        Ok(())
+    }
+    #[test]
+    fn zero_content_has_no_pdf_and_unavailable_folder_keeps_internal_output() -> Result<()> {
+        let root = tempfile::tempdir()?;
         let mut fax = record(&root.path().join("absent"));
-        export(&documents, root.path(), &mut fax, |_| Ok(()))?;
+        export(root.path(), &mut fax, |_| Ok(()))?;
         assert_eq!(fax.export, ExportStatus::NoContent);
         assert!(!root.path().join("received.pdf").exists());
         fax.export = ExportStatus::Pending;
@@ -760,7 +956,7 @@ mod tests {
             root.path().join("received.pdf"),
             b"already converted internal content",
         )?;
-        assert!(export(&documents, root.path(), &mut fax, |_| Ok(())).is_err());
+        assert!(export(root.path(), &mut fax, |_| Ok(())).is_err());
         assert!(root.path().join("received.pdf").is_file());
         Ok(())
     }
@@ -794,7 +990,7 @@ mod tests {
         let mut fax = record(&folder);
         let result = fax.result.clone();
         fax.confirmed_pages = 2;
-        export(&documents, &spool, &mut fax, |_| Ok(()))?;
+        export(&spool, &mut fax, |_| Ok(()))?;
         assert_eq!(fax.recovered_pages, 1);
         assert_eq!(fax.confirmed_pages, 2);
         assert_eq!(fax.result, result);

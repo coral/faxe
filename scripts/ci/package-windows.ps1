@@ -27,7 +27,7 @@ $dist = Join-Path $pwd 'dist'
 New-Item -ItemType Directory -Force $stage, $dist | Out-Null
 $redist = @(Get-ChildItem "$env:VCToolsRedistDir\$env:PACKAGE_ARCH\Microsoft.VC*.CRT" -Directory)
 if ($redist.Count -ne 1) { throw 'Expected one MSVC CRT redistributable directory' }
-$pdfiumRoot = Join-Path $engineOutput 'pdfium-8044'
+$pdfiumRoot = Join-Path $engineOutput 'pdfium-8125'
 if (-not (Test-Path -LiteralPath "$pdfiumRoot/.verified" -PathType Leaf)) {
     throw "Missing verified PDFium artifact: $pdfiumRoot"
 }

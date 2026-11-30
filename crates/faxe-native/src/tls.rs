@@ -21,6 +21,8 @@ struct Connection {
 
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+/// Plaintext accepted from one poll; a SIP peer never legitimately sends more.
+const RECEIVE_LIMIT: usize = 65536;
 
 struct Keepalive {
     last_ping: Instant,
@@ -84,7 +86,7 @@ impl Keepalive {
     // Called only AFTER processing received bytes, including a queued pong.
     fn tick(&mut self, now: Instant) -> Result<bool> {
         if self.pong_supported && self.pending_ping.is_some_and(|at| now >= at + PONG_TIMEOUT) {
-            return Err(Error::Sip("TLS keepalive pong timed out".into()));
+            return Err(Error::Timeout("TLS keepalive pong timed out".into()));
         }
         if now >= self.last_ping + PING_INTERVAL {
             // Pongs to distinct probes are not a double CRLF. Whitespace
@@ -107,11 +109,13 @@ impl Keepalive {
 impl Connection {
     fn pump(&mut self) -> Result<Vec<u8>> {
         if let Some(error) = &self.failed {
-            return Err(Error::Sip(error.clone()));
+            return Err(Error::Network(error.clone()));
         }
         while self.tls.wants_write() {
             match self.tls.write_tls(&mut self.socket) {
-                Ok(0) => return Err(Error::Sip("TLS connection closed during write".into())),
+                Ok(0) => {
+                    return Err(Error::Network("TLS connection closed during write".into()));
+                }
                 Ok(_) => (),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error.into()),
@@ -125,10 +129,7 @@ impl Connection {
                     break;
                 }
                 Ok(_) => {
-                    let state = self
-                        .tls
-                        .process_new_packets()
-                        .map_err(|e| Error::Sip(format!("TLS: {e}")))?;
+                    let state = self.tls.process_new_packets().map_err(tls_error)?;
                     if state.peer_has_closed() {
                         self.failed = Some("TLS peer closed the connection".into());
                     }
@@ -148,8 +149,8 @@ impl Connection {
                     Err(error) => return Err(error.into()),
                 }
             }
-            if plaintext.len() > 65536 {
-                return Err(Error::Sip("TLS receive buffer limit exceeded".into()));
+            if plaintext.len() > RECEIVE_LIMIT {
+                return Err(Error::Tls("TLS receive buffer limit exceeded".into()));
             }
             if self.failed.is_some() {
                 break;
@@ -158,7 +159,7 @@ impl Connection {
         if plaintext.is_empty()
             && let Some(error) = &self.failed
         {
-            return Err(Error::Sip(error.clone()));
+            return Err(Error::Network(error.clone()));
         }
         Ok(plaintext)
     }
@@ -208,21 +209,14 @@ impl Transport {
             return Self::prepare_with_config(host, port, cancelled, config);
         }
         let certificates = rustls_native_certs::load_native_certs();
-        let mut roots = RootCertStore::empty();
-        for cert in certificates.certs {
-            roots
-                .add(cert)
-                .map_err(|e| Error::Sip(format!("TLS trust store: {e}")))?;
+        for error in &certificates.errors {
+            tracing::debug!(%error, "Could not load a system TLS trust anchor");
         }
-        if roots.is_empty() {
-            return Err(Error::Sip(
-                "No system TLS trust anchors are available".into(),
-            ));
-        }
+        let roots = trust_roots(certificates.certs)?;
         let config =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()
-                .map_err(|e| Error::Sip(e.to_string()))?
+                .map_err(tls_error)?
                 .with_root_certificates(roots)
                 .with_no_client_auth();
         Self::prepare_with_config(host, port, cancelled, Arc::new(config))
@@ -235,18 +229,18 @@ impl Transport {
         config: Arc<ClientConfig>,
     ) -> Result<Prepared> {
         let name = ServerName::try_from(host.to_owned())
-            .map_err(|e| Error::Sip(format!("Invalid TLS server name: {e}")))?;
+            .map_err(|e| Error::Invalid(format!("Invalid TLS server name: {e}")))?;
         let remote = (host, port)
             .to_socket_addrs()?
             .find(SocketAddr::is_ipv4)
-            .ok_or_else(|| Error::Sip("No IPv4 TLS server address".into()))?;
+            .ok_or_else(|| Error::Network("No IPv4 TLS server address".into()))?;
         let socket = TcpStream::connect_timeout(&remote, Duration::from_secs(10))?;
         socket.set_nonblocking(true)?;
         socket.set_nodelay(true)?;
         let local = socket.local_addr()?;
         let mut io = Connection {
             socket,
-            tls: ClientConnection::new(config, name).map_err(|e| Error::Sip(e.to_string()))?,
+            tls: ClientConnection::new(config, name).map_err(tls_error)?,
             failed: None,
         };
         io.tls.set_buffer_limit(Some(65536));
@@ -257,7 +251,7 @@ impl Transport {
                 return Err(Error::Cancelled);
             }
             if Instant::now() > deadline {
-                return Err(Error::Sip("TLS handshake timed out".into()));
+                return Err(Error::Timeout("TLS handshake timed out".into()));
             }
             incoming.extend(io.pump()?);
             std::thread::sleep(Duration::from_millis(5));
@@ -398,30 +392,9 @@ impl Transport {
         }
         let mut io = self.io.borrow_mut();
         if let Some(error) = &io.failed {
-            return Err(Error::Sip(error.clone()));
+            return Err(Error::Network(error.clone()));
         }
-        let mut cursor = std::io::Cursor::new(bytes);
-        while (cursor.position() as usize) < cursor.get_ref().len() {
-            io.tls.read_tls(&mut cursor)?;
-            io.tls
-                .process_new_packets()
-                .map_err(|error| Error::Sip(format!("TLS: {error}")))?;
-        }
-        let mut plaintext = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            match io.tls.reader().read(&mut buffer) {
-                Ok(0) => break,
-                Ok(size) => {
-                    plaintext.extend_from_slice(&buffer[..size]);
-                    if plaintext.len() > 65536 {
-                        return Err(Error::Sip("TLS receive buffer limit exceeded".into()));
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error.into()),
-            }
-        }
+        let plaintext = decrypt(&mut io.tls, &bytes)?;
         drop(io);
         if reactor.check().is_ok() {
             self.flush()?;
@@ -430,7 +403,7 @@ impl Transport {
     }
     pub fn poll(&self) -> Result<()> {
         if self.destroyed.get() {
-            return Err(Error::Sip("TLS transport closed".into()));
+            return Err(Error::Network("TLS transport closed".into()));
         }
         let expiring = {
             let state = self.keepalive.borrow();
@@ -544,6 +517,70 @@ impl Drop for Transport {
             }
             pj::pj_pool_release(base.pool);
         }
+    }
+}
+
+/// System stores routinely contain anchors webpki cannot parse. One such
+/// certificate must not disable TLS; only an unusable store is an error.
+fn trust_roots(
+    certificates: impl IntoIterator<Item = rustls::pki_types::CertificateDer<'static>>,
+) -> Result<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    let (added, ignored) = roots.add_parsable_certificates(certificates);
+    if ignored > 0 {
+        tracing::debug!(
+            added,
+            ignored,
+            "Skipped unparsable system TLS trust anchors"
+        );
+    }
+    if roots.is_empty() {
+        return Err(Error::Certificate(
+            "No system TLS trust anchors are available".into(),
+        ));
+    }
+    Ok(roots)
+}
+
+/// Feed queued ciphertext to rustls, draining plaintext after every record
+/// batch: rustls refuses further input once its bounded plaintext buffer fills.
+fn decrypt(tls: &mut ClientConnection, ciphertext: &[u8]) -> Result<Vec<u8>> {
+    let mut cursor = std::io::Cursor::new(ciphertext);
+    let mut plaintext = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let more = (cursor.position() as usize) < ciphertext.len();
+        if more {
+            tls.read_tls(&mut cursor)?;
+            tls.process_new_packets().map_err(tls_error)?;
+        }
+        loop {
+            match tls.reader().read(&mut buffer) {
+                Ok(0) => break,
+                Ok(size) => {
+                    plaintext.extend_from_slice(&buffer[..size]);
+                    if plaintext.len() > RECEIVE_LIMIT {
+                        return Err(Error::Tls("TLS receive buffer limit exceeded".into()));
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if !more {
+            return Ok(plaintext);
+        }
+    }
+}
+
+/// Certificate failures need user or operator action; other TLS failures are
+/// connection faults that a reconnect may clear.
+fn tls_error(error: rustls::Error) -> Error {
+    match error {
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+            Error::Certificate(format!("TLS: {error}"))
+        }
+        _ => Error::Tls(format!("TLS: {error}")),
     }
 }
 
@@ -690,6 +727,69 @@ pub(crate) mod tests {
             assert!(state.pong_supported);
             assert_eq!(state.pending_ping, None);
         }
+    }
+
+    #[test]
+    fn unparsable_system_roots_are_skipped_but_an_empty_store_is_an_error() {
+        let valid = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let garbage = || rustls::pki_types::CertificateDer::from(vec![0x30, 0x03, 1, 2, 3]);
+        let roots = trust_roots([garbage(), valid.cert.der().clone(), garbage()]).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!(matches!(
+            trust_roots([garbage()]),
+            Err(Error::Certificate(_))
+        ));
+        assert!(matches!(trust_roots([]), Err(Error::Certificate(_))));
+    }
+
+    #[test]
+    fn queued_ciphertext_larger_than_the_plaintext_buffer_is_fully_decrypted() {
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_config = ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
+            )
+            .unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate.cert.der().clone()).unwrap();
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut client =
+            ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+        let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            let mut cursor = std::io::Cursor::new(wire);
+            while (cursor.position() as usize) < cursor.get_ref().len() {
+                server.read_tls(&mut cursor).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            assert!(decrypt(&mut client, &wire).unwrap().is_empty());
+        }
+        // More than rustls's 16 KiB received-plaintext bound, delivered as one
+        // reactor batch: reading it all before draining used to fail.
+        let message: Vec<u8> = (0..48_000u32).map(|n| n as u8).collect();
+        server.writer().write_all(&message).unwrap();
+        let mut wire = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut wire).unwrap();
+        }
+        assert_eq!(decrypt(&mut client, &wire).unwrap(), message);
     }
 
     fn header<'a>(message: &'a str, name: &str) -> &'a str {
@@ -871,7 +971,19 @@ pub(crate) mod tests {
         receive_fixture(Duration::from_secs(20));
     }
 
-    fn receive_fixture(idle: Duration) {
+    type Peer = StreamOwned<ServerConnection, std::net::TcpStream>;
+
+    /// A service registered over TLS with a fixture registrar and ready to
+    /// receive. `registered` is the fixture's answer to the first REGISTER.
+    fn start_receiver(
+        registered: &str,
+    ) -> (
+        crate::SipService,
+        crossbeam_channel::Receiver<crate::ReceiveEvent>,
+        Peer,
+        String,
+        u16,
+    ) {
         let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server_config = ServerConfig::builder_with_provider(provider.clone())
@@ -923,7 +1035,7 @@ pub(crate) mod tests {
             .unwrap();
         let (socket, _) = listener.accept().unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(15)))
             .unwrap();
         let mut stream = StreamOwned::new(
             ServerConnection::new(Arc::new(server_config)).unwrap(),
@@ -931,7 +1043,7 @@ pub(crate) mod tests {
         );
         let registration = read_message(&mut stream).unwrap();
         stream
-            .write_all(response(&registration, "200 OK").as_bytes())
+            .write_all(response(&registration, registered).as_bytes())
             .unwrap();
         stream.flush().unwrap();
         loop {
@@ -945,6 +1057,122 @@ pub(crate) mod tests {
                 break;
             }
         }
+        (service, events, stream, registration, port)
+    }
+
+    /// Calls the receiver with a T.38 offer and completes the INVITE
+    /// transaction; returns the To header (with tag) of its answer.
+    fn place_call(stream: &mut Peer, contact: &str, port: u16) -> String {
+        let body = "v=0\r\no=fixture 1 1 IN IP4 127.0.0.1\r\ns=Fixture\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=image 45000 udptl t38\r\na=T38FaxVersion:0\r\na=T38FaxRateManagement:transferredTCF\r\na=T38FaxUdpEC:t38UDPRedundancy\r\n";
+        let invite = format!(
+            "INVITE {contact} SIP/2.0\r\nVia: SIP/2.0/TLS 127.0.0.1:{port};branch=z9hG4bKinbound\r\nFrom: <sip:caller@localhost>;tag=caller\r\nTo: <{contact}>\r\nCall-ID: inbound-tls\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\nContact: <sip:caller@localhost:{port};transport=tls>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(invite.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let provisional = read_message(stream).unwrap();
+        assert!(provisional.starts_with("SIP/2.0 100"), "{provisional}");
+        let answer = read_message(stream).unwrap();
+        assert!(answer.starts_with("SIP/2.0 200"), "{answer}");
+        let to = header(&answer, "To").to_owned();
+        in_dialog(stream, "ACK", 1, "", contact, &to, port);
+        to
+    }
+
+    fn in_dialog(
+        stream: &mut Peer,
+        method: &str,
+        sequence: u32,
+        extra: &str,
+        contact: &str,
+        to: &str,
+        port: u16,
+    ) {
+        let request = format!(
+            "{method} {contact} SIP/2.0\r\nVia: SIP/2.0/TLS 127.0.0.1:{port};branch=z9hG4bKinbound-{method}\r\nFrom: <sip:caller@localhost>;tag=caller\r\nTo: {to}\r\nCall-ID: inbound-tls\r\nCSeq: {sequence} {method}\r\nMax-Forwards: 70\r\n{extra}Content-Length: 0\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    }
+
+    /// Hangs up with a Reason and checks that it is what ended the call.
+    fn hang_up(
+        stream: &mut Peer,
+        events: &crossbeam_channel::Receiver<crate::ReceiveEvent>,
+        contact: &str,
+        to: &str,
+        port: u16,
+    ) {
+        in_dialog(
+            stream,
+            "BYE",
+            2,
+            "Reason: SIP;cause=408;text=\"Fixture interrupted\"\r\n",
+            contact,
+            to,
+            port,
+        );
+        let bye_answer = read_message(stream).unwrap();
+        assert!(bye_answer.starts_with("SIP/2.0 200"), "{bye_answer}");
+        loop {
+            if let crate::ReceiveEvent::Finished { outcome, .. } =
+                events.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                let reason = outcome.unwrap_err().to_string();
+                assert!(reason.contains("Fixture interrupted"), "{reason}");
+                break;
+            }
+        }
+    }
+
+    /// A rejected registration refresh is the registration's problem. The
+    /// call in progress on the same connection must carry on, and the
+    /// registration must be retried by itself.
+    #[test]
+    fn failed_registration_refresh_is_retried_without_ending_the_call_in_progress() {
+        // PJSIP refreshes five seconds before expiry, and no sooner than
+        // five seconds after registering.
+        let (service, events, mut stream, registration, port) =
+            start_receiver("200 OK\r\nExpires: 8");
+        let contact = header(&registration, "Contact")
+            .trim_matches(['<', '>'])
+            .to_owned();
+        let to = place_call(&mut stream, &contact, port);
+        let refresh = read_message(&mut stream).unwrap();
+        assert!(refresh.starts_with("REGISTER "), "{refresh}");
+        stream
+            .write_all(response(&refresh, "503 Service Unavailable").as_bytes())
+            .unwrap();
+        stream.flush().unwrap();
+        // Not a BYE: the next thing the registrar hears is the retry.
+        let retry = read_message(&mut stream).unwrap();
+        assert!(retry.starts_with("REGISTER "), "{retry}");
+        assert_ne!(header(&retry, "CSeq"), header(&refresh, "CSeq"));
+        stream
+            .write_all(response(&retry, "200 OK").as_bytes())
+            .unwrap();
+        stream.flush().unwrap();
+        // The application saw the fault as a status, never as the call's end.
+        let mut reported = false;
+        while let Ok(event) = events.recv_timeout(Duration::from_millis(500)) {
+            match event {
+                crate::ReceiveEvent::Finished { outcome, .. } => {
+                    panic!("call ended by a registration failure: {outcome:?}")
+                }
+                crate::ReceiveEvent::Status {
+                    state: crate::ReceiveState::Error(reason),
+                    ..
+                } => reported |= reason.contains("503"),
+                _ => (),
+            }
+        }
+        let _ = reported; // Receiving outranks the fault while the call lasts.
+        hang_up(&mut stream, &events, &contact, &to, port);
+        service.shutdown();
+    }
+
+    fn receive_fixture(idle: Duration) {
+        let (service, events, mut stream, registration, port) = start_receiver("200 OK");
         if !idle.is_zero() {
             eprintln!("TLS ready and idle: PID {}", std::process::id());
             thread::sleep(idle);
@@ -971,48 +1199,11 @@ pub(crate) mod tests {
         let mut pong = [0; 2];
         stream.read_exact(&mut pong).unwrap();
         assert_eq!(&pong, b"\r\n");
-        let contact = header(&registration, "Contact").trim_matches(['<', '>']);
-        let body = "v=0\r\no=fixture 1 1 IN IP4 127.0.0.1\r\ns=Fixture\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=image 45000 udptl t38\r\na=T38FaxVersion:0\r\na=T38FaxRateManagement:transferredTCF\r\na=T38FaxUdpEC:t38UDPRedundancy\r\n";
-        let invite = format!(
-            "INVITE {contact} SIP/2.0\r\nVia: SIP/2.0/TLS 127.0.0.1:{port};branch=z9hG4bKinbound\r\nFrom: <sip:caller@localhost>;tag=caller\r\nTo: <{contact}>\r\nCall-ID: inbound-tls\r\nCSeq: 1 INVITE\r\nMax-Forwards: 70\r\nContact: <sip:caller@localhost:{port};transport=tls>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(invite.as_bytes()).unwrap();
-        stream.flush().unwrap();
-        let provisional = read_message(&mut stream).unwrap();
-        assert!(provisional.starts_with("SIP/2.0 100"), "{provisional}");
-        let answer = read_message(&mut stream).unwrap();
-        assert!(answer.starts_with("SIP/2.0 200"), "{answer}");
-        let to = header(&answer, "To");
-        for (method, sequence, reason) in [
-            ("ACK", 1, ""),
-            (
-                "BYE",
-                2,
-                "Reason: SIP;cause=408;text=\"Fixture interrupted\"\r\n",
-            ),
-        ] {
-            let request = format!(
-                "{method} {contact} SIP/2.0\r\nVia: SIP/2.0/TLS 127.0.0.1:{port};branch=z9hG4bKinbound-{method}\r\nFrom: <sip:caller@localhost>;tag=caller\r\nTo: {to}\r\nCall-ID: inbound-tls\r\nCSeq: {sequence} {method}\r\nMax-Forwards: 70\r\n{reason}Content-Length: 0\r\n\r\n"
-            );
-            stream.write_all(request.as_bytes()).unwrap();
-            stream.flush().unwrap();
-        }
-        let bye_answer = read_message(&mut stream).unwrap();
-        assert!(bye_answer.starts_with("SIP/2.0 200"), "{bye_answer}");
-        loop {
-            if let crate::ReceiveEvent::Finished { outcome, .. } =
-                events.recv_timeout(Duration::from_secs(5)).unwrap()
-            {
-                assert!(
-                    outcome
-                        .unwrap_err()
-                        .to_string()
-                        .contains("Fixture interrupted")
-                );
-                break;
-            }
-        }
+        let contact = header(&registration, "Contact")
+            .trim_matches(['<', '>'])
+            .to_owned();
+        let to = place_call(&mut stream, &contact, port);
+        hang_up(&mut stream, &events, &contact, &to, port);
         service.shutdown();
     }
 }

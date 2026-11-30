@@ -424,6 +424,8 @@ fn boundary(f: impl FnOnce() -> Result<Value>) -> FaxeBuffer {
                 Error::Cancelled => "cancelled",
                 Error::NotFound(_) => "not_found",
                 Error::Invalid(_) | Error::Json(_) => "invalid",
+                Error::Conflict(_) => "conflict",
+                Error::Busy(_) => "busy",
                 _ => "engine",
             };
             buffer(json!({"ok": false, "error": {"code": code, "message": error.to_string()}}))

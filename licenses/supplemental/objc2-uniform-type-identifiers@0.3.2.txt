@@ -1,6 +1,6 @@
-objc2@0.6.4
-Declared license: MIT
-Package authors (Cargo.toml): Mads Marquart <mads@marquart.dk>
+objc2-uniform-type-identifiers@0.3.2
+Declared license: Zlib OR Apache-2.0 OR MIT
+Package authors (Cargo.toml): Not listed
 
 # License
 

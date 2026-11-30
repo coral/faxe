@@ -2,8 +2,7 @@
   {
     "used_by": [
       "block2@0.5.1",
-      "objc-sys@0.3.5",
-      "objc2@0.5.2"
+      "objc-sys@0.3.5"
     ],
     "license": "MIT",
     "source": "https://raw.githubusercontent.com/madsmtm/objc2/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt",
@@ -28,8 +27,7 @@
       "iced_program@0.14.0",
       "iced_renderer@0.14.0",
       "iced_runtime@0.14.0",
-      "iced_wgpu@0.14.0",
-      "iced_winit@0.14.0"
+      "iced_wgpu@0.14.0"
     ],
     "license": "MIT",
     "source": "https://raw.githubusercontent.com/iced-rs/iced/3997291f318a8bc06fa522f5579836fb3feb94df/LICENSE",
@@ -53,15 +51,6 @@
     "source": "https://raw.githubusercontent.com/iced-rs/iced/54abf81d13fec06d4d9ac754b03ce2c3313e8a1f/LICENSE",
     "path": "licenses/supplemental/iced-rs-iced-54abf81d13fe-LICENSE",
     "sha256": "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
-  },
-  {
-    "used_by": [
-      "libappindicator-sys@0.9.0"
-    ],
-    "license": "MIT",
-    "source": "https://raw.githubusercontent.com/tauri-apps/libappindicator-rs/eafd1e3682a1247f595410266091e9684021cb6f/LICENSE-MIT",
-    "path": "licenses/supplemental/tauri-apps-libappindicator-rs-eafd1e3682a1-LICENSE-MIT",
-    "sha256": "eb227437252b2a7a9c1fc342c93ade1f3d7ce38cc6dd754f613db07d53ceff0b"
   },
   {
     "used_by": [
@@ -120,24 +109,6 @@
   },
   {
     "used_by": [
-      "tauri-winrt-notification@0.7.3"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/tauri-winrt-notification/0.7.3/source/LICENSE_MIT",
-    "path": "licenses/supplemental/tauri-winrt-notification@0.7.3.txt",
-    "sha256": "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
-  },
-  {
-    "used_by": [
-      "windows-collections@0.2.0"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-collections/0.2.0/source/license-mit",
-    "path": "licenses/supplemental/windows-collections@0.2.0.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
       "windows-collections@0.3.2"
     ],
     "license": "MIT",
@@ -156,29 +127,11 @@
   },
   {
     "used_by": [
-      "windows-core@0.61.2"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-core/0.61.2/source/license-mit",
-    "path": "licenses/supplemental/windows-core@0.61.2.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
       "windows-core@0.62.2"
     ],
     "license": "MIT",
     "source": "https://docs.rs/crate/windows-core/0.62.2/source/license-mit",
     "path": "licenses/supplemental/windows-core@0.62.2.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
-      "windows-future@0.2.1"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-future/0.2.1/source/license-mit",
-    "path": "licenses/supplemental/windows-future@0.2.1.txt",
     "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
   },
   {
@@ -228,29 +181,11 @@
   },
   {
     "used_by": [
-      "windows-link@0.1.3"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-link/0.1.3/source/license-mit",
-    "path": "licenses/supplemental/windows-link@0.1.3.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
       "windows-link@0.2.1"
     ],
     "license": "MIT",
     "source": "https://docs.rs/crate/windows-link/0.2.1/source/license-mit",
     "path": "licenses/supplemental/windows-link@0.2.1.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
-      "windows-numerics@0.2.0"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-numerics/0.2.0/source/license-mit",
-    "path": "licenses/supplemental/windows-numerics@0.2.0.txt",
     "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
   },
   {
@@ -273,15 +208,6 @@
   },
   {
     "used_by": [
-      "windows-result@0.3.4"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-result/0.3.4/source/license-mit",
-    "path": "licenses/supplemental/windows-result@0.3.4.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
       "windows-result@0.4.1"
     ],
     "license": "MIT",
@@ -296,15 +222,6 @@
     "license": "MIT",
     "source": "https://docs.rs/crate/windows-strings/0.1.0/source/license-mit",
     "path": "licenses/supplemental/windows-strings@0.1.0.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
-      "windows-strings@0.4.2"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-strings/0.4.2/source/license-mit",
-    "path": "licenses/supplemental/windows-strings@0.4.2.txt",
     "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
   },
   {
@@ -354,15 +271,6 @@
   },
   {
     "used_by": [
-      "windows-threading@0.1.0"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows-threading/0.1.0/source/license-mit",
-    "path": "licenses/supplemental/windows-threading@0.1.0.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
       "windows-threading@0.2.1"
     ],
     "license": "MIT",
@@ -386,15 +294,6 @@
     "license": "MIT",
     "source": "https://docs.rs/crate/windows/0.58.0/source/license-mit",
     "path": "licenses/supplemental/windows@0.58.0.txt",
-    "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
-  },
-  {
-    "used_by": [
-      "windows@0.61.3"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/windows/0.61.3/source/license-mit",
-    "path": "licenses/supplemental/windows@0.61.3.txt",
     "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
   },
   {
@@ -635,26 +534,6 @@
   },
   {
     "used_by": [
-      "objc2@0.6.4"
-    ],
-    "license": "MIT",
-    "source": "https://raw.githubusercontent.com/madsmtm/objc2/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md",
-    "path": "licenses/supplemental/objc2@0.6.4.txt",
-    "sha256": "cee02882f84b135d381c02c19bbd3b7beebce53cd380561d724df931ca794cbc",
-    "basis": "Upstream license declaration and published package author metadata, followed by the referenced MIT terms. No copyright holder or year was inferred."
-  },
-  {
-    "used_by": [
-      "pdfium-render@0.9.4"
-    ],
-    "license": "MIT",
-    "source": "https://docs.rs/crate/pdfium-render/0.9.4/source/Cargo.toml",
-    "path": "licenses/supplemental/pdfium-render@0.9.4.txt",
-    "sha256": "3db9ac23601052a2be24299ce57e62370a22302a7edca3c3ee73b02382b3c2bf",
-    "basis": "Upstream license declaration and published package author metadata, followed by the referenced MIT terms. No copyright holder or year was inferred."
-  },
-  {
-    "used_by": [
       "udptl@0.2.0"
     ],
     "license": "MIT",
@@ -662,5 +541,71 @@
     "path": "licenses/supplemental/udptl@0.2.0.txt",
     "sha256": "73809582dc7fb21e7b3849e6bff1d0db32a004bc6a9a820afe9c987bd0823277",
     "basis": "Upstream license declaration and published package author metadata, followed by the referenced MIT terms. No copyright holder or year was inferred."
+  },
+  {
+    "used_by": [
+      "iced_winit@0.14.1"
+    ],
+    "license": "MIT",
+    "source": "https://raw.githubusercontent.com/iced-rs/iced/38237dd294da3256c2ac4d3f8288fc73956c91e0/LICENSE",
+    "path": "licenses/supplemental/iced-rs-iced-38237dd294da-LICENSE",
+    "sha256": "fc9086ba4eba4b77e4c603906362742bc3715ffa2c7810c6074fe7780d3a0398"
+  },
+  {
+    "used_by": [
+      "objc2@0.5.3"
+    ],
+    "license": "MIT",
+    "source": "https://raw.githubusercontent.com/madsmtm/objc2/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt",
+    "path": "licenses/supplemental/madsmtm-objc2-5237cbf081d0-LICENSE.txt",
+    "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5"
+  },
+  {
+    "used_by": [
+      "libappindicator-sys@0.10.0"
+    ],
+    "license": "MIT",
+    "source": "https://raw.githubusercontent.com/tauri-apps/libappindicator-rs/d9cfa26a20f9f1f91869d0253acd7d5adeda9999/LICENSE-MIT",
+    "path": "licenses/supplemental/tauri-apps-libappindicator-rs-d9cfa26a20f9-LICENSE-MIT",
+    "sha256": "eb227437252b2a7a9c1fc342c93ade1f3d7ce38cc6dd754f613db07d53ceff0b"
+  },
+  {
+    "used_by": [
+      "objc2@0.6.5"
+    ],
+    "license": "MIT",
+    "source": "https://raw.githubusercontent.com/madsmtm/objc2/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md",
+    "path": "licenses/supplemental/objc2@0.6.5.txt",
+    "sha256": "edc98d086d90afaa112b5b189db2a69a279274b54e0b4687d47e1b2d7709ddff",
+    "basis": "Upstream license declaration and published package author metadata, followed by the referenced MIT terms. No copyright holder or year was inferred."
+  },
+  {
+    "used_by": [
+      "pdfium-render@0.9.6"
+    ],
+    "license": "MIT",
+    "source": "https://docs.rs/crate/pdfium-render/0.9.6/source/Cargo.toml",
+    "path": "licenses/supplemental/pdfium-render@0.9.6.txt",
+    "sha256": "f7736b15af80343804255c7db77e0780181c9bb17a41322be14438612b532331",
+    "basis": "Upstream license declaration and published package author metadata, followed by the referenced MIT terms. No copyright holder or year was inferred."
+  },
+  {
+    "used_by": [
+      "objc2-uniform-type-identifiers@0.3.2"
+    ],
+    "license": "MIT",
+    "source": "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md",
+    "path": "licenses/supplemental/objc2-uniform-type-identifiers@0.3.2.txt",
+    "sha256": "878ca1b7ae6d71939959370af36cddde8e82505577dea10b0b74ca12a554e390",
+    "basis": "Upstream license declaration and published package author metadata, followed by the referenced MIT terms. No copyright holder or year was inferred."
+  },
+  {
+    "used_by": [
+      "tauri-winrt-notification@0.8.1"
+    ],
+    "license": "MIT",
+    "source": "https://docs.rs/crate/tauri-winrt-notification/0.8.1/source/LICENSE_MIT",
+    "path": "licenses/supplemental/tauri-winrt-notification@0.8.1.txt",
+    "sha256": "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d"
   }
 ]

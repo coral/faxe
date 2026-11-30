@@ -9,6 +9,7 @@ mod credentials;
 mod desktop;
 mod icons;
 mod notifications;
+mod shell;
 mod tray;
 #[cfg(target_os = "windows")]
 mod windows_picker;

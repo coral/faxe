@@ -20,7 +20,7 @@ impl SipSender {
                 limits: options.limits,
                 admission_timeout: std::time::Duration::from_secs(options.admission_timeout_secs),
             })
-            .map_err(|error| Error::Transmission(error.to_string()))?;
+            .map_err(Error::from)?;
         Ok(Self {
             service,
             events: Mutex::new(Some(events)),
@@ -89,7 +89,7 @@ impl FaxBackend for SipSender {
                 },
                 cancelled.clone(),
             )
-            .map_err(|e| Error::Transmission(e.to_string()))?;
+            .map_err(Error::from)?;
         progress(TransmissionProgress::Stage(crate::FaxStage::Connecting));
         loop {
             match updates.recv() {
@@ -113,8 +113,7 @@ impl FaxBackend for SipSender {
                         Ok(stats) => Ok(Receipt {
                             acknowledged_pages: stats.sent_pages,
                         }),
-                        Err(faxe_native::Error::Cancelled) => Err(Error::Cancelled),
-                        Err(error) => Err(Error::Transmission(error.to_string())),
+                        Err(error) => Err(error.into()),
                     };
                 }
                 Err(_) => return Err(Error::WorkerStopped),

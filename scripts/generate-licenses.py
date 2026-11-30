@@ -51,11 +51,11 @@ def verify_native(metadata):
         raise ValueError("SpanDSP COPYING differs from the reviewed notice")
     pj = ROOT / "crates/faxe-pj-sys/pjproject"
     revision = subprocess.check_output(["git", "-C", str(pj), "rev-parse", "HEAD"], text=True).strip()
-    if revision != "5a457451fa2712ba18e12b01738e8ff3af2b26fd":
+    if revision != "bd4a7189d83d94237b6f42f3b8274664dbe6ff94":
         raise ValueError("Review PJPROJECT native notices after a revision change")
     if (pj / "COPYING").read_bytes() != (ROOT / "licenses/native/pjproject/COPYING").read_bytes():
         raise ValueError("PJPROJECT COPYING differs from the reviewed notice")
-    if 'pdfium-8044' not in (ROOT / "crates/faxe-engine/build.rs").read_text():
+    if 'pdfium-8125' not in (ROOT / "crates/faxe-engine/build.rs").read_text():
         raise ValueError("Review PDFium artifact notices after a version change")
 
 

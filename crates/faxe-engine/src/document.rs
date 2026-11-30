@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
@@ -177,6 +177,41 @@ impl Documents {
             return Err(Error::Invalid("Prepared document is incomplete".into()));
         }
         Ok(document)
+    }
+
+    /// Deletes prepared documents nothing refers to any more, and staging
+    /// directories a crash left behind. Recent ones are kept: another process
+    /// may still be preparing them or about to queue them.
+    pub(crate) fn sweep(
+        &self,
+        referenced: &std::collections::HashSet<Uuid>,
+        minimum_age: Duration,
+    ) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let stale = match name.parse::<Uuid>() {
+                Ok(id) => !referenced.contains(&id),
+                Err(_) => name.starts_with("preparing-"),
+            };
+            let old = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= minimum_age);
+            if stale && old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                match fs::remove_dir_all(entry.path()) {
+                    Ok(()) => tracing::debug!(document = %name, "Removed unused prepared document"),
+                    Err(error) => {
+                        tracing::warn!(document = %name, %error, "Could not remove unused prepared document")
+                    }
+                }
+            }
+        }
     }
 
     /// Publishes the spool directory only after every page and its metadata are complete.
@@ -435,7 +470,7 @@ impl Documents {
             }
         }
 
-        let runtime = self.cache.join("runtime-pdfium-8044");
+        let runtime = self.cache.join("runtime-pdfium-8125");
         fs::create_dir_all(&runtime)?;
         let path = runtime.join(LIBRARY.0);
         if !path.is_file() {

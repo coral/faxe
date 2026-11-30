@@ -81,7 +81,7 @@ on the runners above, keeping the glibc baseline at 2.35 for compatibility with
 Ubuntu 22.04, Debian 12 and newer distributions. Linux build caches are scoped
 to that container baseline. Native notices are copied into the package.
 
-PDFium is pinned to chromium/8044, including Windows ARM64. Packaged binaries
+PDFium is pinned to chromium/8125, including Windows ARM64. Packaged binaries
 load PDFium from the application bundle; development builds retain the embedded
 runtime fallback. `FAXE_PDFIUM_ARCHIVE` optionally supplies a local archive to
 the build script, which checks the same target-specific SHA-256 digest.

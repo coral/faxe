@@ -7,38 +7,38 @@ fn main() {
     let (platform, digest) = match env::var("TARGET").unwrap().as_str() {
         "aarch64-apple-darwin" => (
             "mac-arm64",
-            "61424884d4a7f153b808deba6437848e4400834ce30aaf95d3050da44df8f420",
+            "4939bd935ac83ddc09a3a4f038bc43a19cea1660316a3667f26cb07a070e139d",
         ),
         "x86_64-apple-darwin" => (
             "mac-x64",
-            "a93d44238e05de20028446561b951d50988b849efbbe56fe40c0d376c05b45e8",
+            "8a5193535b80c7215d8932f6647ae5097465b6dba2811602c21e120c2af112b0",
         ),
         "x86_64-unknown-linux-gnu" => (
             "linux-x64",
-            "eb142f416aed3a72fc5a02dbd5884868a16cb99dc0cf53e6bdd64afbf67b05f4",
+            "e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659",
         ),
         "aarch64-unknown-linux-gnu" => (
             "linux-arm64",
-            "e98400ef5f005f27cfba5c14f72d464e25187298f04950de46646033cf24cef0",
+            "8b8818f2ec57d1b213d952ca6d7f0ffeca9d0110487d0e20ad83ba918bc92efa",
         ),
         "x86_64-pc-windows-gnu" | "x86_64-pc-windows-msvc" => (
             "win-x64",
-            "78a17d9a5f14467631c26a3ac8741b27a0471ecc05bd6a119b523598160a0537",
+            "9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b",
         ),
         "aarch64-pc-windows-msvc" => (
             "win-arm64",
-            "6c9ac0ddc69edd8a18d47b95098a5b843eaed5c5bbdcb9587a18c196457449f8",
+            "d394ba61991fb53f4d87f70988035f337d9e73f2bd2c3c1b966df8c43fcabb05",
         ),
         target => panic!("no PDFium artifact configured for {target}"),
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let destination = out.join("pdfium-8044");
+    let destination = out.join("pdfium-8125");
     let marker = destination.join(".verified");
     if fs::read_to_string(&marker).ok().as_deref() != Some(digest) {
         let url = format!(
-            "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8044/pdfium-{platform}.tgz"
+            "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/pdfium-{platform}.tgz"
         );
-        println!("cargo:warning=Provisioning PDFium 8044 ({platform})");
+        println!("cargo:warning=Provisioning PDFium 8125 ({platform})");
         let bytes = if let Some(archive) = env::var_os("FAXE_PDFIUM_ARCHIVE") {
             println!(
                 "cargo:rerun-if-changed={}",

@@ -30,13 +30,14 @@ pub fn install() -> Result<(), String> {
         menu.append(&MenuItem::with_id("quit", "Quit Faxe", true, None))
             .map_err(|e| e.to_string())?;
         let icon = crate::icons::tray().map_err(|e| e.to_string())?;
-        let tray = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_tooltip("Faxe")
-            .with_menu(Box::new(menu))
-            .with_icon(icon)
-            .with_icon_as_template(cfg!(target_os = "macos"))
-            .build()
-            .map_err(|e| e.to_string())?;
+            .with_menu(Box::new(menu));
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(icon);
+        let tray = builder.build().map_err(|e| e.to_string())?;
         TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
         Ok(())
     }
@@ -44,7 +45,7 @@ pub fn install() -> Result<(), String> {
 
 pub fn events() -> impl iced::futures::Stream<Item = Action> {
     let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let action = match event.id {
             id if id == MenuId::new("show") => Some(Action::Show),
             id if id == MenuId::new("quit") => Some(Action::Quit),
@@ -53,6 +54,6 @@ pub fn events() -> impl iced::futures::Stream<Item = Action> {
         if let Some(action) = action {
             let _ = sender.unbounded_send(action);
         }
-    }));
+    })));
     receiver
 }

@@ -38,7 +38,8 @@ impl From<Error> for ApiError {
         let status = match error {
             Error::NotFound(_) => StatusCode::NOT_FOUND,
             Error::Invalid(_) | Error::Image(_) | Error::Pdf(_) => StatusCode::BAD_REQUEST,
-            Error::WorkerStopped => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Conflict(_) => StatusCode::CONFLICT,
+            Error::WorkerStopped | Error::Busy(_) => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self(status, error.to_string())

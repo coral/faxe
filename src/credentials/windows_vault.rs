@@ -29,18 +29,32 @@ pub(super) fn save(profile: Uuid, password: &str) -> Result<()> {
 
 pub(super) fn load(profile: Uuid) -> Result<Option<Password>> {
     let vault = PasswordVault::new().map_err(failure)?;
-    let credential = match vault.Retrieve(
-        &HSTRING::from(RESOURCE),
-        &HSTRING::from(profile.to_string()),
-    ) {
-        Ok(credential) => credential,
-        // HRESULT_FROM_WIN32(ERROR_NOT_FOUND): no saved password for this profile.
-        Err(error) if error.code().0 as u32 == 0x80070490 => return Ok(None),
-        Err(error) => return Err(failure(error)),
+    let Some(credential) = retrieve(&vault, profile)? else {
+        return Ok(None);
     };
     credential.RetrievePassword().map_err(failure)?;
     let password = credential.Password().map_err(failure)?;
     Ok(Some(Password::new(password.to_string_lossy())))
+}
+
+pub(super) fn delete(profile: Uuid) -> Result<()> {
+    let vault = PasswordVault::new().map_err(failure)?;
+    match retrieve(&vault, profile)? {
+        Some(credential) => vault.Remove(&credential).map_err(failure),
+        None => Ok(()),
+    }
+}
+
+fn retrieve(vault: &PasswordVault, profile: Uuid) -> Result<Option<PasswordCredential>> {
+    match vault.Retrieve(
+        &HSTRING::from(RESOURCE),
+        &HSTRING::from(profile.to_string()),
+    ) {
+        Ok(credential) => Ok(Some(credential)),
+        // HRESULT_FROM_WIN32(ERROR_NOT_FOUND): no saved password for this profile.
+        Err(error) if error.code().0 as u32 == 0x80070490 => Ok(None),
+        Err(error) => Err(failure(error)),
+    }
 }
 
 fn failure(error: windows::core::Error) -> Error {

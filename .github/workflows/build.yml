@@ -22,7 +22,7 @@ jobs:
     name: Validate release tag
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Test release asset publication
@@ -45,13 +45,13 @@ jobs:
       CARGO_BUILD_TARGET: aarch64-apple-darwin
       PACKAGE_ARCH: arm64
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
           persist-credentials: false
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal --target "$CARGO_BUILD_TARGET"
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: aarch64-apple-darwin
           cache-on-failure: true
@@ -68,7 +68,7 @@ jobs:
         run: cargo install cargo-bundle --version 0.11.0 --locked
       - name: Package macOS
         run: bash scripts/ci/package-macos.sh
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: faxe-macos-unsigned
           path: dist/*.dmg
@@ -83,10 +83,10 @@ jobs:
     environment: release
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: faxe-macos-unsigned
           path: unsigned
@@ -103,7 +103,7 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/faxe-signing/signing.keychain-db" 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/faxe-signing"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: faxe-aarch64-apple-darwin
           path: dist/*.dmg
@@ -159,7 +159,7 @@ jobs:
             squashfs-tools patchelf file
           # PJPROJECT requires CMake 3.28; Jammy's apt package is older.
           python3 -m pip install --no-cache-dir cmake==3.28.4
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
           persist-credentials: false
@@ -173,7 +173,7 @@ jobs:
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
           rustup toolchain install stable --profile minimal --target "$CARGO_BUILD_TARGET"
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}${{ matrix.platform == 'linux' && '-ubuntu-22.04' || '' }}
           cache-on-failure: true
@@ -205,7 +205,7 @@ jobs:
           ./scripts/ci/test-windows-manifest.ps1
           ./scripts/ci/package-windows.ps1
       - name: Upload packages
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: faxe-${{ matrix.target }}
           path: dist/*
@@ -218,10 +218,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: faxe-*-pc-windows-msvc
           path: windows-packages
@@ -229,7 +229,7 @@ jobs:
       - name: Bundle and validate Windows packages
         shell: pwsh
         run: ./scripts/ci/bundle-windows.ps1 -PackagesDirectory windows-packages
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: faxe-windows-bundle
           path: dist/*.msixbundle
@@ -250,7 +250,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: aarch64
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
           persist-credentials: false
@@ -282,7 +282,7 @@ jobs:
           mkdir -p dist
           flatpak build-bundle --arch="$PACKAGE_ARCH" --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
             packaging/flatpak/repo "dist/FAXE-linux-$PACKAGE_ARCH.flatpak" com.coral.faxe
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: faxe-flatpak-${{ matrix.arch }}
           path: dist/*.flatpak
@@ -295,7 +295,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
           persist-credentials: false
@@ -309,7 +309,7 @@ jobs:
           sed -i 's|directory = "dist/source/vendor"|directory = "vendor"|' dist/source/.cargo/config.toml
           git rev-parse HEAD > dist/source/REVISION
           tar -C dist -czf dist/faxe-source.tar.gz source
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: faxe-source
           path: dist/faxe-source.tar.gz
@@ -324,10 +324,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: faxe-*
           path: artifacts

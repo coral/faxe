@@ -10,6 +10,35 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+const IMPORT_PREFIX: &str = "import-";
+
+/// Deletes the copies made for documents picked in earlier sessions.
+///
+/// Picked files stay listed (and can be prepared again) for as long as the
+/// app runs, so their copies are only known to be unused at startup.
+pub fn sweep_imports() {
+    // Unpackaged builds read picked files in place and have no app data.
+    let Ok(root) = ApplicationData::Current().and_then(|data| data.LocalCacheFolder()) else {
+        return;
+    };
+    let Ok(root) = root.Path().map(|path| PathBuf::from(path.to_os_string())) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(IMPORT_PREFIX)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if stale && let Err(error) = std::fs::remove_dir_all(entry.path()) {
+            tracing::warn!(path = %entry.path().display(), %error, "Could not remove a stale import folder");
+        }
+    }
+}
+
 pub fn documents(id: window::Id) -> Task<Result<Vec<PathBuf>, String>> {
     // Create and show on the window thread; only await/copy on the executor.
     window::run(id, |window| {
@@ -46,7 +75,10 @@ pub fn documents(id: window::Id) -> Task<Result<Vec<PathBuf>, String>> {
                         .map_err(|e| e.to_string())?;
                     let folder = root
                         .CreateFolderAsync(
-                            &HSTRING::from(format!("import-{}", faxe_engine::Uuid::new_v4())),
+                            &HSTRING::from(format!(
+                                "{IMPORT_PREFIX}{}",
+                                faxe_engine::Uuid::new_v4()
+                            )),
                             CreationCollisionOption::FailIfExists,
                         )
                         .map_err(|e| e.to_string())?

@@ -25,7 +25,7 @@ if ($engine.Count -ne 1 -or $desktop.Count -ne 1) { throw 'Expected unique engin
 $binary = @($messages | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'faxe' -and $_.executable })[0].executable
 $stage = Join-Path $pwd "build/appcontainer/$([guid]::NewGuid())"
 New-Item -ItemType Directory -Force "$stage/Assets" | Out-Null
-$pdfium = Join-Path $engine[0].out_dir 'pdfium-8044/bin'
+$pdfium = Join-Path $engine[0].out_dir 'pdfium-8125/bin'
 $redist = @(Get-ChildItem "$env:VCToolsRedistDir/x64/Microsoft.VC*.CRT" -Directory)
 Copy-WindowsRuntime -Binaries @($binary, "$pdfium/pdfium.dll") -SearchDirectories @("$env:FAXE_VCPKG_PREFIX/bin", $redist[0].FullName, $pdfium) -Destination $stage
 Copy-Item "$($desktop[0].out_dir)/msix-assets/*.png" "$stage/Assets"
